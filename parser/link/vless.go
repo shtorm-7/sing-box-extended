@@ -40,6 +40,11 @@ func parseVLESSLink(link string) (option.Outbound, error) {
 			proxy[key] = value
 		}
 	}
+	postQuantumSupport, exists := proxy["support-x25519mlkem768"]
+	if !exists {
+		postQuantumSupport = proxy["support_x25519mlkem768"]
+	}
+	TLSOptions.Reality.SupportX25519MLKEM768 = strings.EqualFold(postQuantumSupport, "true") || postQuantumSupport == "1"
 	for key, value := range proxy {
 		switch key {
 		case "type":
@@ -83,65 +88,51 @@ func parseVLESSLink(link string) (option.Outbound, error) {
 				if mode, exists := proxy["mode"]; exists && mode != "" {
 					Transport.XHTTPOptions.Mode = mode
 				}
-				if extra, exists := proxy["extra"]; exists && extra != "" {
+				if padding := proxy["x_padding_bytes"]; padding != "" {
+					if paddingRange, err := common.ParseXHTTPRange(padding); err == nil {
+						Transport.XHTTPOptions.XPaddingBytes = paddingRange
+					}
+				}
+				if extra := proxy["extra"]; extra != "" {
 					decodedExtra, err := common.DecodeBase64URLSafe(extra)
-					if err == nil {
-						var extraOptions map[string]interface{}
-						if json.Unmarshal([]byte(decodedExtra), &extraOptions) == nil {
-							if xmux, ok := extraOptions["xmux"].(map[string]interface{}); ok {
-								Transport.XHTTPOptions.Xmux = &option.V2RayXHTTPXmuxOptions{}
-								if val, ok := xmux["cMaxReuseTimes"].(string); ok {
-									if r, err := common.ParseXHTTPRange(val); err == nil {
-										Transport.XHTTPOptions.Xmux.CMaxReuseTimes = r
-									}
-								}
-								if val, ok := xmux["maxConcurrency"].(string); ok {
-									if r, err := common.ParseXHTTPRange(val); err == nil {
-										Transport.XHTTPOptions.Xmux.MaxConcurrency = r
-									}
-								}
-								if val, ok := xmux["maxConnections"].(string); ok {
-									if r, err := common.ParseXHTTPRange(val); err == nil {
-										Transport.XHTTPOptions.Xmux.MaxConnections = r
-									}
-								}
-								if val, ok := xmux["hKeepAlivePeriod"].(string); ok {
-									Transport.XHTTPOptions.Xmux.HKeepAlivePeriod = common.StringToType[int64](val)
-								}
-								if val, ok := xmux["hMaxRequestTimes"].(string); ok {
-									if r, err := common.ParseXHTTPRange(val); err == nil {
-										Transport.XHTTPOptions.Xmux.HMaxRequestTimes = r
-									}
-								}
-								if val, ok := xmux["hMaxReusableSecs"].(string); ok {
-									if r, err := common.ParseXHTTPRange(val); err == nil {
-										Transport.XHTTPOptions.Xmux.HMaxReusableSecs = r
-									}
-								}
-							}
-							if val, ok := extraOptions["noGRPCHeader"].(bool); ok {
-								Transport.XHTTPOptions.NoGRPCHeader = val
-							}
-							if val, ok := extraOptions["xPaddingBytes"].(string); ok {
-								if r, err := common.ParseXHTTPRange(val); err == nil {
-									Transport.XHTTPOptions.XPaddingBytes = r
-								}
-							}
-							if val, ok := extraOptions["scMaxEachPostBytes"].(string); ok {
-								if r, err := common.ParseXHTTPRange(val); err == nil {
-									Transport.XHTTPOptions.ScMaxEachPostBytes = &r
-								}
-							}
-							if val, ok := extraOptions["scMinPostsIntervalMs"].(string); ok {
-								if r, err := common.ParseXHTTPRange(val); err == nil {
-									Transport.XHTTPOptions.ScMinPostsIntervalMs = &r
-								}
-							}
-							if val, ok := extraOptions["scStreamUpServerSecs"].(string); ok {
-								if r, err := common.ParseXHTTPRange(val); err == nil {
-									Transport.XHTTPOptions.ScStreamUpServerSecs = &r
-								}
-							}
+					var fields map[string]json.RawMessage
+					if err == nil && json.Unmarshal([]byte(decodedExtra), &fields) == nil && fields != nil {
+						xhttpOptions := &Transport.XHTTPOptions
+						decodeOption(fields, "headers", "headers", &xhttpOptions.Headers)
+						decodeOption(fields, "x_padding_bytes", "xPaddingBytes", &xhttpOptions.XPaddingBytes)
+						decodeOption(fields, "x_padding_obfs_mode", "xPaddingObfsMode", &xhttpOptions.XPaddingObfsMode)
+						decodeOption(fields, "x_padding_key", "xPaddingKey", &xhttpOptions.XPaddingKey)
+						decodeOption(fields, "x_padding_header", "xPaddingHeader", &xhttpOptions.XPaddingHeader)
+						decodeOption(fields, "x_padding_placement", "xPaddingPlacement", &xhttpOptions.XPaddingPlacement)
+						decodeOption(fields, "x_padding_method", "xPaddingMethod", &xhttpOptions.XPaddingMethod)
+						decodeOption(fields, "no_grpc_header", "noGRPCHeader", &xhttpOptions.NoGRPCHeader)
+						decodeOption(fields, "no_sse_header", "noSSEHeader", &xhttpOptions.NoSSEHeader)
+						decodeOption(fields, "sc_max_each_post_bytes", "scMaxEachPostBytes", &xhttpOptions.ScMaxEachPostBytes)
+						decodeOption(fields, "sc_min_posts_interval_ms", "scMinPostsIntervalMs", &xhttpOptions.ScMinPostsIntervalMs)
+						decodeOption(fields, "sc_max_buffered_posts", "scMaxBufferedPosts", &xhttpOptions.ScMaxBufferedPosts)
+						decodeOption(fields, "sc_stream_up_server_secs", "scStreamUpServerSecs", &xhttpOptions.ScStreamUpServerSecs)
+						decodeOption(fields, "server_max_header_bytes", "serverMaxHeaderBytes", &xhttpOptions.ServerMaxHeaderBytes)
+						decodeOption(fields, "uplink_http_method", "uplinkHTTPMethod", &xhttpOptions.UplinkHTTPMethod)
+						decodeOption(fields, "uplink_data_placement", "uplinkDataPlacement", &xhttpOptions.UplinkDataPlacement)
+						decodeOption(fields, "uplink_data_key", "uplinkDataKey", &xhttpOptions.UplinkDataKey)
+						decodeOption(fields, "uplink_chunk_size", "uplinkChunkSize", &xhttpOptions.UplinkChunkSize)
+						decodeOption(fields, "session_placement", "sessionPlacement", &xhttpOptions.SessionPlacement)
+						decodeOption(fields, "session_key", "sessionKey", &xhttpOptions.SessionKey)
+						decodeOption(fields, "session_id_table", "sessionIDTable", &xhttpOptions.SessionIDTable)
+						decodeOption(fields, "session_id_length", "sessionIDLength", &xhttpOptions.SessionIDLength)
+						decodeOption(fields, "seq_placement", "seqPlacement", &xhttpOptions.SeqPlacement)
+						decodeOption(fields, "seq_key", "seqKey", &xhttpOptions.SeqKey)
+						var multiplexFields map[string]json.RawMessage
+						decodeOption(fields, "xmux", "xmux", &multiplexFields)
+						if multiplexFields != nil {
+							multiplexOptions := &option.V2RayXHTTPXmuxOptions{}
+							decodeOption(multiplexFields, "max_concurrency", "maxConcurrency", &multiplexOptions.MaxConcurrency)
+							decodeOption(multiplexFields, "max_connections", "maxConnections", &multiplexOptions.MaxConnections)
+							decodeOption(multiplexFields, "c_max_reuse_times", "cMaxReuseTimes", &multiplexOptions.CMaxReuseTimes)
+							decodeOption(multiplexFields, "h_max_request_times", "hMaxRequestTimes", &multiplexOptions.HMaxRequestTimes)
+							decodeOption(multiplexFields, "h_max_reusable_secs", "hMaxReusableSecs", &multiplexOptions.HMaxReusableSecs)
+							decodeOption(multiplexFields, "h_keep_alive_period", "hKeepAlivePeriod", &multiplexOptions.HKeepAlivePeriod)
+							xhttpOptions.Xmux = multiplexOptions
 						}
 					}
 				}
