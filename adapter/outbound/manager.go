@@ -3,6 +3,7 @@ package outbound
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,18 +16,17 @@ import (
 var _ adapter.OutboundManager = (*Manager)(nil)
 
 type Manager struct {
-	registry                adapter.OutboundRegistry
-	endpoint                adapter.EndpointManager
-	defaultTag              string
-	access                  sync.RWMutex
-	startAccess             sync.Mutex
-	scope                   *adapter.Scope
-	stage                   adapter.StartStage
-	outbounds               []adapter.Outbound
-	outboundByTag           map[string]adapter.Outbound
-	dependByTag             map[string][]string
-	defaultOutbound         adapter.Outbound
-	defaultOutboundFallback func() (adapter.Outbound, error)
+	registry        adapter.OutboundRegistry
+	endpoint        adapter.EndpointManager
+	defaultTag      string
+	access          sync.RWMutex
+	startAccess     sync.Mutex
+	scope           *adapter.Scope
+	stage           adapter.StartStage
+	outbounds       []adapter.Outbound
+	outboundByTag   map[string]adapter.Outbound
+	dependByTag     map[string][]string
+	defaultOutbound adapter.Outbound
 }
 
 func NewManager(registry adapter.OutboundRegistry, endpoint adapter.EndpointManager, defaultTag string) *Manager {
@@ -39,42 +39,52 @@ func NewManager(registry adapter.OutboundRegistry, endpoint adapter.EndpointMana
 	}
 }
 
-func (m *Manager) Initialize(defaultOutboundFallback func() (adapter.Outbound, error)) {
-	m.defaultOutboundFallback = defaultOutboundFallback
+func (m *Manager) Initialize(defaultOutboundFallback func() (adapter.Outbound, error)) error {
+	m.access.Lock()
+	defer m.access.Unlock()
+	if m.defaultTag != "" && m.defaultOutbound == nil {
+		defaultEndpoint, loaded := m.endpoint.Get(m.defaultTag)
+		if !loaded {
+			return E.New("default outbound not found: ", m.defaultTag)
+		}
+		m.defaultOutbound = defaultEndpoint
+	}
+	if m.defaultOutbound == nil {
+		directOutbound, err := defaultOutboundFallback()
+		if err != nil {
+			return E.Cause(err, "create direct outbound for fallback")
+		}
+		m.outbounds = append(m.outbounds, directOutbound)
+		m.outboundByTag[directOutbound.Tag()] = directOutbound
+		m.defaultOutbound = directOutbound
+	}
+	_, err := sortOutbounds(slices.Concat(m.outbounds, common.Map(m.endpoint.Endpoints(), func(it adapter.Endpoint) adapter.Outbound { return it })))
+	return err
 }
 
 func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	m.startAccess.Lock()
 	defer m.startAccess.Unlock()
 	m.access.Lock()
+	outbounds := slices.Concat(m.outbounds, common.Map(m.endpoint.Endpoints(), func(endpoint adapter.Endpoint) adapter.Outbound { return endpoint }))
+	sortedOutbounds, err := sortOutbounds(outbounds)
+	if err != nil {
+		m.access.Unlock()
+		return err
+	}
 	m.scope = scope
 	m.stage = stage
-	if stage == adapter.StartStateInitialize {
-		if m.defaultTag != "" && m.defaultOutbound == nil {
-			defaultEndpoint, loaded := m.endpoint.Get(m.defaultTag)
-			if !loaded {
-				m.access.Unlock()
-				return E.New("default outbound not found: ", m.defaultTag)
-			}
-			m.defaultOutbound = defaultEndpoint
-		}
-		if m.defaultOutbound == nil {
-			directOutbound, err := m.defaultOutboundFallback()
-			if err != nil {
-				m.access.Unlock()
-				return E.Cause(err, "create direct outbound for fallback")
-			}
-			m.outbounds = append(m.outbounds, directOutbound)
-			m.outboundByTag[directOutbound.Tag()] = directOutbound
-			m.defaultOutbound = directOutbound
-		}
-	}
-	outbounds := m.outbounds
 	m.access.Unlock()
-	if stage == adapter.StartStateStart {
-		return m.startOutbounds(scope, append(outbounds, common.Map(m.endpoint.Endpoints(), func(it adapter.Endpoint) adapter.Outbound { return it })...))
-	}
-	for _, outbound := range outbounds {
+	for _, outbound := range sortedOutbounds {
+		if endpoint, isEndpoint := outbound.(adapter.Endpoint); isEndpoint {
+			if stage == adapter.StartStateStart {
+				err := m.endpoint.StartEndpoint(endpoint)
+				if err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		lifecycle, isLifecycle := outbound.(adapter.Lifecycle)
 		if !isLifecycle {
 			continue
@@ -84,71 +94,6 @@ func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		if err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func (m *Manager) startOutbounds(scope *adapter.Scope, outbounds []adapter.Outbound) error {
-	started := make(map[string]bool)
-	for {
-		canContinue := false
-	startOne:
-		for _, outboundToStart := range outbounds {
-			outboundTag := outboundToStart.Tag()
-			if started[outboundTag] {
-				continue
-			}
-			dependencies := outboundToStart.Dependencies()
-			for _, dependency := range dependencies {
-				if !started[dependency] {
-					continue startOne
-				}
-			}
-			started[outboundTag] = true
-			canContinue = true
-			if endpoint, isEndpoint := outboundToStart.(adapter.Endpoint); isEndpoint {
-				err := m.endpoint.StartEndpoint(endpoint)
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			lifecycle, isLifecycle := outboundToStart.(adapter.Lifecycle)
-			if !isLifecycle {
-				continue
-			}
-			name := "outbound/" + outboundToStart.Type() + "[" + outboundTag + "]"
-			err := scope.Start(name, lifecycle, adapter.StartStateStart)
-			if err != nil {
-				return err
-			}
-		}
-		if len(started) == len(outbounds) {
-			break
-		}
-		if canContinue {
-			continue
-		}
-		currentOutbound := common.Find(outbounds, func(it adapter.Outbound) bool {
-			return !started[it.Tag()]
-		})
-		var lintOutbound func(oTree []string, oCurrent adapter.Outbound) error
-		lintOutbound = func(oTree []string, oCurrent adapter.Outbound) error {
-			problemOutboundTag := common.Find(oCurrent.Dependencies(), func(it string) bool {
-				return !started[it]
-			})
-			if common.Contains(oTree, problemOutboundTag) {
-				return E.New("circular outbound dependency: ", strings.Join(oTree, " -> "), " -> ", problemOutboundTag)
-			}
-			problemOutbound := common.Find(outbounds, func(it adapter.Outbound) bool {
-				return it.Tag() == problemOutboundTag
-			})
-			if problemOutbound == nil {
-				return E.New("dependency[", problemOutboundTag, "] not found for outbound[", oCurrent.Tag(), "]")
-			}
-			return lintOutbound(append(oTree, problemOutboundTag), problemOutbound)
-		}
-		return lintOutbound([]string{currentOutbound.Tag()}, currentOutbound)
 	}
 	return nil
 }
@@ -263,6 +208,65 @@ func (m *Manager) Create(ctx context.Context, router adapter.Router, logger log.
 		return E.Cause(err, "close outbound/", existsOutbound.Type(), "[", existsOutbound.Tag(), "]")
 	}
 	return nil
+}
+
+func sortOutbounds(outbounds []adapter.Outbound) ([]adapter.Outbound, error) {
+	tags := make(map[string]bool, len(outbounds))
+	for _, outbound := range outbounds {
+		tag := outbound.Tag()
+		if tags[tag] {
+			return nil, E.New("duplicate outbound tag: ", tag)
+		}
+		tags[tag] = true
+	}
+	sortedOutbounds := make([]adapter.Outbound, 0, len(outbounds))
+	sorted := make(map[string]bool)
+	for {
+		canContinue := false
+	sortOne:
+		for _, outboundToSort := range outbounds {
+			outboundTag := outboundToSort.Tag()
+			if sorted[outboundTag] {
+				continue
+			}
+			dependencies := outboundToSort.Dependencies()
+			for _, dependency := range dependencies {
+				if !sorted[dependency] {
+					continue sortOne
+				}
+			}
+			sorted[outboundTag] = true
+			canContinue = true
+			sortedOutbounds = append(sortedOutbounds, outboundToSort)
+		}
+		if len(sorted) == len(outbounds) {
+			break
+		}
+		if canContinue {
+			continue
+		}
+		currentOutbound := common.Find(outbounds, func(it adapter.Outbound) bool {
+			return !sorted[it.Tag()]
+		})
+		var lintOutbound func(dependencyPath []string, current adapter.Outbound) error
+		lintOutbound = func(dependencyPath []string, current adapter.Outbound) error {
+			problemOutboundTag := common.Find(current.Dependencies(), func(it string) bool {
+				return !sorted[it]
+			})
+			if common.Contains(dependencyPath, problemOutboundTag) {
+				return E.New("circular outbound dependency: ", strings.Join(dependencyPath, " -> "), " -> ", problemOutboundTag)
+			}
+			problemOutbound := common.Find(outbounds, func(it adapter.Outbound) bool {
+				return it.Tag() == problemOutboundTag
+			})
+			if problemOutbound == nil {
+				return E.New("dependency[", problemOutboundTag, "] not found for outbound[", current.Tag(), "]")
+			}
+			return lintOutbound(append(dependencyPath, problemOutboundTag), problemOutbound)
+		}
+		return nil, lintOutbound([]string{currentOutbound.Tag()}, currentOutbound)
+	}
+	return sortedOutbounds, nil
 }
 
 func (m *Manager) removeDependencies(outbound adapter.Outbound) {

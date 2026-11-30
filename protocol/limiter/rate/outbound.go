@@ -96,7 +96,7 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	return h.router.Start(stage, scope)
 }
 
-func (h *Outbound) References() []string {
+func (h *Outbound) References() ([]string, []string) {
 	return h.router.References()
 }
 

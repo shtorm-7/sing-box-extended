@@ -89,17 +89,18 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	return nil
 }
 
-func (h *Outbound) References() []string {
-	var references []string
+func (h *Outbound) References() (outbounds []string, dnsServers []string) {
 	for _, outbound := range h.outbounds {
 		referrer, isReferrer := outbound.(adapter.Referrer)
 		if isReferrer {
-			references = append(references, referrer.References()...)
+			referencedOutbounds, referencedDNSServers := referrer.References()
+			outbounds = append(outbounds, referencedOutbounds...)
+			dnsServers = append(dnsServers, referencedDNSServers...)
 		} else {
-			references = append(references, outbound.Dependencies()...)
+			outbounds = append(outbounds, outbound.Dependencies()...)
 		}
 	}
-	return references
+	return outbounds, dnsServers
 }
 
 func (h *Outbound) SetKeepIdleConnections(keep bool) {

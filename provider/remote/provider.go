@@ -146,15 +146,15 @@ func (s *ProviderRemote) Start(stage adapter.StartStage, scope *adapter.Scope) e
 	return nil
 }
 
-func (s *ProviderRemote) References() []string {
+func (s *ProviderRemote) References() ([]string, []string) {
 	if s.downloadDetour != "" {
-		return []string{s.downloadDetour}
+		return []string{s.downloadDetour}, nil
 	}
 	defaultOutbound := s.outbound.Default()
 	if defaultOutbound == nil {
-		return nil
+		return nil, nil
 	}
-	return []string{defaultOutbound.Tag()}
+	return []string{defaultOutbound.Tag()}, nil
 }
 
 func (s *ProviderRemote) Update() error {

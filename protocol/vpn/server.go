@@ -107,15 +107,18 @@ func (s *ServerEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) e
 	return nil
 }
 
-func (s *ServerEndpoint) References() []string {
-	var references []string
+func (s *ServerEndpoint) IsEndpoint() {}
+
+func (s *ServerEndpoint) References() (outbounds []string, dnsServers []string) {
 	for _, inbound := range s.inbounds {
 		referrer, isReferrer := inbound.(adapter.Referrer)
 		if isReferrer {
-			references = append(references, referrer.References()...)
+			referencedOutbounds, referencedDNSServers := referrer.References()
+			outbounds = append(outbounds, referencedOutbounds...)
+			dnsServers = append(dnsServers, referencedDNSServers...)
 		}
 	}
-	return references
+	return outbounds, dnsServers
 }
 
 func (s *ServerEndpoint) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {

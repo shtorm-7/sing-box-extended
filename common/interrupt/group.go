@@ -24,6 +24,17 @@ func NewGroup() *Group {
 	return &Group{}
 }
 
+func (g *Group) Add(closer io.Closer, isExternal bool) (remove func()) {
+	g.access.Lock()
+	defer g.access.Unlock()
+	element := g.connections.PushBack(&groupConnItem{conn: closer, isExternal: isExternal})
+	return func() {
+		g.access.Lock()
+		defer g.access.Unlock()
+		g.connections.Remove(element)
+	}
+}
+
 func (g *Group) NewConn(conn net.Conn, isExternal bool, isProvider bool) net.Conn {
 	g.access.Lock()
 	defer g.access.Unlock()

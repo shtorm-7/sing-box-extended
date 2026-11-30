@@ -106,12 +106,14 @@ func (c *ClientEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) e
 	return nil
 }
 
-func (c *ClientEndpoint) References() []string {
+func (c *ClientEndpoint) IsEndpoint() {}
+
+func (c *ClientEndpoint) References() ([]string, []string) {
 	referrer, isReferrer := c.outbound.(adapter.Referrer)
 	if isReferrer {
 		return referrer.References()
 	}
-	return c.outbound.Dependencies()
+	return c.outbound.Dependencies(), nil
 }
 
 func (c *ClientEndpoint) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {

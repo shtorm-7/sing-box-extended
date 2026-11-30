@@ -40,7 +40,6 @@ type memorySample struct {
 type pressureThresholds struct {
 	trigger uint64
 	armed   uint64
-	resume  uint64
 }
 
 type timerConfig struct {
@@ -105,6 +104,8 @@ type timerState struct {
 	pendingPressureBaseline bool
 	pressureBaseline        memorySample
 	pressureBaselineTime    time.Time
+	hasReset                bool
+	bestSinceReset          memorySample
 }
 
 type adaptiveTimer struct {
@@ -184,6 +185,10 @@ func (t *adaptiveTimer) poll() {
 	}
 	previousState := t.state
 	t.state = t.nextState(sample)
+	if t.hasReset {
+		t.bestSinceReset.usage = min(t.bestSinceReset.usage, sample.usage)
+		t.bestSinceReset.available = max(t.bestSinceReset.available, sample.available)
+	}
 	if t.state == pressureStateNormal {
 		t.forceMinInterval = false
 		if !t.pressureBaselineTime.IsZero() && time.Since(t.pressureBaselineTime) > t.maxInterval {
@@ -191,7 +196,7 @@ func (t *adaptiveTimer) poll() {
 		}
 	}
 	t.timer.Reset(t.intervalForState())
-	triggered = previousState != pressureStateTriggered && t.state == pressureStateTriggered
+	triggered = t.state == pressureStateTriggered && t.resetDue(sample)
 	if !triggered && !t.pressureBaselineTime.IsZero() && t.memoryLimit > 0 &&
 		sample.usage > t.pressureBaseline.usage && sample.usage < t.memoryLimit {
 		elapsed := time.Since(t.pressureBaselineTime)
@@ -206,6 +211,10 @@ func (t *adaptiveTimer) poll() {
 				t.state = pressureStateTriggered
 			}
 		}
+	}
+	if triggered {
+		t.hasReset = true
+		t.bestSinceReset = sample
 	}
 	state := t.state
 	t.access.Unlock()
@@ -249,6 +258,21 @@ func (t *adaptiveTimer) poll() {
 	}
 }
 
+func (t *adaptiveTimer) resetDue(sample memorySample) bool {
+	if !t.hasReset {
+		return true
+	}
+	switch t.policyMode {
+	case policyModeMemoryLimit, policyModeNetworkExtension:
+		return sample.usage-t.bestSinceReset.usage >= t.limitThresholds.trigger-t.limitThresholds.armed
+	case policyModeAvailable:
+		thresholds := t.availableThresholds(sample)
+		return t.bestSinceReset.available-sample.available >= thresholds.armed-thresholds.trigger
+	default:
+		return false
+	}
+}
+
 func (t *adaptiveTimer) belowTrigger(sample memorySample) bool {
 	switch t.policyMode {
 	case policyModeMemoryLimit, policyModeNetworkExtension:
@@ -263,20 +287,18 @@ func (t *adaptiveTimer) belowTrigger(sample memorySample) bool {
 func (t *adaptiveTimer) nextState(sample memorySample) pressureState {
 	switch t.policyMode {
 	case policyModeMemoryLimit, policyModeNetworkExtension:
-		return nextPressureState(t.state,
+		return nextPressureState(
 			sample.usage >= t.limitThresholds.trigger,
 			sample.usage >= t.limitThresholds.armed,
-			sample.usage >= t.limitThresholds.resume,
 		)
 	case policyModeAvailable:
 		if !sample.availableKnown {
 			return pressureStateNormal
 		}
 		thresholds := t.availableThresholds(sample)
-		return nextPressureState(t.state,
+		return nextPressureState(
 			sample.available <= thresholds.trigger,
 			sample.available <= thresholds.armed,
-			sample.available <= thresholds.resume,
 		)
 	default:
 		return pressureStateNormal
@@ -286,11 +308,9 @@ func (t *adaptiveTimer) nextState(sample memorySample) pressureState {
 func computeLimitThresholds(memoryLimit uint64, safetyMargin uint64) pressureThresholds {
 	triggerMargin := min(safetyMargin, memoryLimit)
 	armedMargin := min(triggerMargin*2, memoryLimit)
-	resumeMargin := min(triggerMargin*4, memoryLimit)
 	return pressureThresholds{
 		trigger: memoryLimit - triggerMargin,
 		armed:   memoryLimit - armedMargin,
-		resume:  memoryLimit - resumeMargin,
 	}
 }
 
@@ -306,7 +326,6 @@ func (t *adaptiveTimer) availableThresholds(sample memorySample) pressureThresho
 	return pressureThresholds{
 		trigger: triggerMargin,
 		armed:   triggerMargin * 2,
-		resume:  triggerMargin * 4,
 	}
 }
 
@@ -342,13 +361,7 @@ func (t *adaptiveTimer) logDetails(sample memorySample) string {
 	return ""
 }
 
-func nextPressureState(current pressureState, shouldTrigger, shouldArm, shouldStayTriggered bool) pressureState {
-	if current == pressureStateTriggered {
-		if shouldStayTriggered {
-			return pressureStateTriggered
-		}
-		return pressureStateNormal
-	}
+func nextPressureState(shouldTrigger, shouldArm bool) pressureState {
 	if shouldTrigger {
 		return pressureStateTriggered
 	}

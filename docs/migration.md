@@ -545,7 +545,7 @@ DNS servers are refactored for better performance and scalability.
             "fakeip": {
               "enabled": true,
               "inet4_range": "198.18.0.0/15",
-              "inet6_range": "fc00::/18"
+              "inet6_range": "2001:2::/48"
             }
           }
         }
@@ -565,7 +565,7 @@ DNS servers are refactored for better performance and scalability.
                 "type": "fakeip",
                 "tag": "fakeip",
                 "inet4_range": "198.18.0.0/15",
-                "inet6_range": "fc00::/18"
+                "inet6_range": "2001:2::/48"
               }
             ],
             "rules": [
@@ -771,7 +771,7 @@ The legacy outbound DNS rules are deprecated and can be replaced by new domain r
 
     [DNS rule](/configuration/dns/rule/#outbound) /
     [Dial Fields](/configuration/shared/dial/#domain_resolver) /
-    [Route](/configuration/route/#domain_resolver)
+    [Route](/configuration/route/#default_domain_resolver)
 
 === ":material-card-remove: Deprecated"
 
