@@ -76,7 +76,7 @@ func (s *Service[K]) UpdateUsers(userList []K, passwordList []string) error {
 	return nil
 }
 
-func (s *Service[K]) NewConnection(ctx context.Context, conn net.Conn, source M.Socksaddr, onClose N.CloseHandlerFunc) error {
+func (s *Service[K]) NewConnection(ctx context.Context, conn net.Conn, source M.Socksaddr, onClose N.CloseHandlerFunc) (err error) {
 	var key [KeyLength]byte
 	n, err := conn.Read(key[:])
 	if err != nil {
@@ -84,69 +84,67 @@ func (s *Service[K]) NewConnection(ctx context.Context, conn net.Conn, source M.
 	} else if n != KeyLength {
 		return s.fallback(ctx, conn, source, key[:n], E.New("bad request size"), onClose)
 	}
-
-	s.mu.RLock()
-	if user, loaded := s.keys[key]; loaded {
-		s.mu.RUnlock()
-		ctx = auth.ContextWithUser(ctx, user)
-		s.mu.Lock()
-		s.conns[user] = append(s.conns[user], conn)
+	s.mu.Lock()
+	user, loaded := s.keys[key]
+	if !loaded {
 		s.mu.Unlock()
-		originalOnClose := onClose
-		onClose = N.OnceClose(func(it error) {
-			s.mu.Lock()
-			conns := s.conns[user]
-			for i, c := range conns {
-				if c == conn {
-					s.conns[user] = append(conns[:i], conns[i+1:]...)
-					break
-				}
-			}
-			s.mu.Unlock()
-			if originalOnClose != nil {
-				originalOnClose(it)
-			}
-		})
-	} else {
-		s.mu.RUnlock()
 		return s.fallback(ctx, conn, source, key[:], E.New("bad request"), onClose)
 	}
-
+	s.conns[user] = append(s.conns[user], conn)
+	s.mu.Unlock()
+	ctx = auth.ContextWithUser(ctx, user)
+	removeConnection := N.OnceClose(func(error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		connections := s.conns[user]
+		for index, connection := range connections {
+			if connection != conn {
+				continue
+			}
+			remaining := append(connections[:index], connections[index+1:]...)
+			connections[len(remaining)] = nil
+			if len(remaining) == 0 {
+				delete(s.conns, user)
+			} else {
+				s.conns[user] = remaining
+			}
+			return
+		}
+	})
+	defer func() {
+		if err != nil {
+			removeConnection(err)
+		}
+	}()
+	onClose = N.OnceClose(N.AppendClose(onClose, removeConnection))
 	err = rw.SkipN(conn, 2)
 	if err != nil {
 		return E.Cause(err, "skip crlf")
 	}
-
 	var command byte
 	err = binary.Read(conn, binary.BigEndian, &command)
 	if err != nil {
 		return E.Cause(err, "read command")
 	}
-
 	switch command {
 	case CommandTCP, CommandUDP, CommandMux:
 	default:
 		return E.New("unknown command ", command)
 	}
-
-	// var destination M.Socksaddr
 	destination, err := M.SocksaddrSerializer.ReadAddrPort(conn)
 	if err != nil {
 		return E.Cause(err, "read destination")
 	}
-
 	err = rw.SkipN(conn, 2)
 	if err != nil {
 		return E.Cause(err, "skip crlf")
 	}
-
 	switch command {
 	case CommandTCP:
 		s.handler.NewConnectionEx(ctx, conn, source, destination, onClose)
 	case CommandUDP:
 		s.handler.NewPacketConnectionEx(ctx, &PacketConn{Conn: conn}, source, destination, onClose)
-	// case CommandMux:
-	default:
+	case CommandMux:
 		return HandleMuxConnection(ctx, conn, source, s.handler, s.logger, onClose)
 	}
 	return nil

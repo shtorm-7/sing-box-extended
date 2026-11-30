@@ -509,8 +509,8 @@ github.com/shtorm-7/sing v0.9.7-extended-1.2.2 h1:Dc07BEGPMTPhxSDG0oubA14leinlu0
 github.com/shtorm-7/sing v0.9.7-extended-1.2.2/go.mod h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo=
 github.com/shtorm-7/sing-mux v0.3.10-extended-1.1.1 h1:pOF6muUagOsK5kSLfUeqwPAmUVaGzY5BcpSYPOtAsrA=
 github.com/shtorm-7/sing-mux v0.3.10-extended-1.1.1/go.mod h1:8q3NgdR0tasq2fKqoul6jfK9UmxnFWLW8fIunD93Bdo=
-github.com/shtorm-7/sing-vmess v0.2.9-extended-1.0.1 h1:2EwuK5ZCTUtrO8KCxLfq62Rke3PApzSK8m6yazFA9Y0=
-github.com/shtorm-7/sing-vmess v0.2.9-extended-1.0.1/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
+github.com/shtorm-7/sing-vmess v0.2.9-extended-1.0.2 h1:U7DMFfw3Dq9HJ1ulbJeifUsbiEwtqDc6Bf3GLGjl/i4=
+github.com/shtorm-7/sing-vmess v0.2.9-extended-1.0.2/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
 github.com/shtorm-7/tailscale v1.102.1-sing-box-1.14-mod.5-extended-1.0.4 h1:aCKjNnACWCCWg693T5JQYVbzN/QwE7hzwscsZTXD9ZE=
 github.com/shtorm-7/tailscale v1.102.1-sing-box-1.14-mod.5-extended-1.0.4/go.mod h1:+1R9TnmCDbxb7h7ZOBKxi5UI6aWf+polOO/fc0WB/4o=
 github.com/shtorm-7/wireguard-go v0.0.8-extended-1.6.3 h1:mR6EP0tatNN793A5xzuNFH8fIuGnX8jFx4ZRCoE3EaM=
