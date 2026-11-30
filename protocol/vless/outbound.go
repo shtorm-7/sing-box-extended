@@ -5,6 +5,7 @@ import (
 	stdtls "crypto/tls"
 	"encoding/base64"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -443,6 +444,8 @@ type clientEncryptionConfig struct {
 	padding string
 }
 
+var clientEncryptionPaddingPattern = regexp.MustCompile(`^[0-9]+-[0-9]+-[0-9]+$`)
+
 func parseClientEncryption(raw string) (clientEncryptionConfig, error) {
 	var cfg clientEncryptionConfig
 	raw = strings.TrimSpace(raw)
@@ -481,7 +484,7 @@ func parseClientEncryption(raw string) (clientEncryptionConfig, error) {
 		if segment == "" {
 			return cfg, E.New("invalid empty segment in encryption string")
 		}
-		if paddingPhase && len(segment) < 20 {
+		if paddingPhase && len(segment) < 20 && clientEncryptionPaddingPattern.MatchString(segment) {
 			paddingParts = append(paddingParts, segment)
 			continue
 		}
