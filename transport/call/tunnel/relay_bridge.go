@@ -18,6 +18,7 @@ import (
 
 type udpClient struct {
 	pending chan []byte
+	done    chan struct{}
 	closed  atomic.Bool
 	addr    string
 }
@@ -49,7 +50,7 @@ type RelayBridge struct {
 	onConfigAck   func()
 }
 
-func NewRelayBridge(tunnel DataTunnel, mode string, readBuf int, dialer N.Dialer, logger logger.ContextLogger) *RelayBridge {
+func NewRelayBridge(tunnel DataTunnel, mode string, readBuf int, dialer N.Dialer, logger logger.ContextLogger, initialize ...func(*RelayBridge)) *RelayBridge {
 	rb := &RelayBridge{
 		tunnel:  tunnel,
 		logger:  logger,
@@ -57,6 +58,9 @@ func NewRelayBridge(tunnel DataTunnel, mode string, readBuf int, dialer N.Dialer
 		readBuf: readBuf,
 		dialer:  dialer,
 		ready:   make(chan struct{}),
+	}
+	for _, initializer := range initialize {
+		initializer(rb)
 	}
 	tunnel.SetOnData(rb.handleTunnelData)
 	tunnel.SetOnClose(rb.handleTunnelClose)
@@ -131,7 +135,7 @@ func (rb *RelayBridge) ListenPacket(ctx context.Context, destination string) (ne
 		return nil, ctx.Err()
 	}
 	id := rb.nextID.Add(1)
-	uc := &udpClient{pending: make(chan []byte, 64), addr: destination}
+	uc := &udpClient{pending: make(chan []byte, 64), done: make(chan struct{}), addr: destination}
 	rb.udpClients.Store(id, uc)
 	return &tunnelPacketConn{id: id, rb: rb, uc: uc, destStr: destination}, nil
 }
@@ -189,9 +193,15 @@ func (rb *RelayBridge) closeAll() {
 	udpCount := 0
 	rb.udpClients.Range(func(key, value any) bool {
 		udpCount++
-		if uc, ok := value.(*udpClient); ok {
-			uc.closed.Store(true)
-			close(uc.pending)
+		switch connection := value.(type) {
+		case *udpClient:
+			if connection.closed.CompareAndSwap(false, true) {
+				close(connection.done)
+			}
+		case *creatorUDPConn:
+			connection.remoteClosed()
+		case net.Conn:
+			connection.Close()
 		}
 		rb.udpClients.Delete(key)
 		return true
@@ -205,6 +215,9 @@ func (rb *RelayBridge) send(connID uint32, msgType byte, payload []byte) {
 }
 
 func (rb *RelayBridge) handleTunnelData(data []byte) {
+	if rb.closed.Load() {
+		return
+	}
 	DecodeFrames(data, func(connID uint32, msgType byte, payload []byte) {
 		if connID == ControlConnID && msgType == MsgConfig {
 			fps, batch, trackCount, ok := DecodeVP8Config(payload)
@@ -566,12 +579,12 @@ type tunnelPacketConn struct {
 }
 
 func (pc *tunnelPacketConn) Read(b []byte) (int, error) {
-	data, ok := <-pc.uc.pending
-	if !ok {
+	select {
+	case <-pc.uc.done:
 		return 0, io.EOF
+	case data := <-pc.uc.pending:
+		return copy(b, data), nil
 	}
-	n := copy(b, data)
-	return n, nil
 }
 
 func (pc *tunnelPacketConn) Write(b []byte) (int, error) {
@@ -588,7 +601,7 @@ func (pc *tunnelPacketConn) Write(b []byte) (int, error) {
 
 func (pc *tunnelPacketConn) Close() error {
 	if pc.uc.closed.CompareAndSwap(false, true) {
-		close(pc.uc.pending)
+		close(pc.uc.done)
 		pc.rb.udpClients.Delete(pc.id)
 		pc.rb.send(pc.id, MsgClose, nil)
 	}

@@ -1,14 +1,14 @@
 package bitrix
 
 import (
-	"context"
 	"fmt"
-	"net"
 	"sync"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/livekit"
 	"github.com/sagernet/sing/common/logger"
+	N "github.com/sagernet/sing/common/network"
 
 	"github.com/kulikov0/headless-client/webrtc"
 )
@@ -19,7 +19,8 @@ type SignalConfig struct {
 	UserAgent              string
 	Logger                 logger.ContextLogger
 	ConfigureSettingEngine func(*webrtc.SettingEngine)
-	NetDialContext         func(ctx context.Context, network, addr string) (net.Conn, error)
+	Dialer                 N.Dialer
+	DNSRouter              adapter.DNSRouter
 	OnConnected            func()
 	OnDataChannel          func(*webrtc.DataChannel)
 	OnTrack                func(*webrtc.TrackRemote, *webrtc.RTPReceiver)
@@ -61,7 +62,8 @@ func ConnectSignal(cfg SignalConfig) (*Signal, error) {
 		Codec:                  livekit.JSONCodec{},
 		Logger:                 log,
 		ConfigureSettingEngine: cfg.ConfigureSettingEngine,
-		NetDialContext:         cfg.NetDialContext,
+		Dialer:                 cfg.Dialer,
+		DNSRouter:              cfg.DNSRouter,
 	})
 	if err != nil {
 		return nil, err

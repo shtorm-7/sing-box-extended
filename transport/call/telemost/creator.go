@@ -1,19 +1,17 @@
 package telemost
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing/common/logger"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
 	"github.com/google/uuid"
@@ -42,11 +40,12 @@ type ConnInfo struct {
 }
 
 type Bridge struct {
+	dnsRouter    adapter.DNSRouter
 	mu           sync.Mutex
 	ws           *websocket.Conn
 	relay        *SFURelay
 	connInfo     *ConnInfo
-	config       TMConfig
+	config       TelemostConfig
 	cookieStr    string
 	pubSeq       int
 	subSeq       int
@@ -67,7 +66,7 @@ type Bridge struct {
 	seenPids       map[string]bool
 }
 
-func tmRequest(dialer N.Dialer, method, path string, body any, cookieStr string, cfg TMConfig) ([]byte, int, error) {
+func tmRequest(dialer N.Dialer, method, path string, body any, cookieStr string, cfg TelemostConfig) ([]byte, int, error) {
 	c := Client{HTTP: common.HttpClient(dialer), Cookie: cookieStr, AppVersion: cfg.AppVersion, InstanceID: clientInstanceID}
 	return c.Do(method, path, body)
 }
@@ -81,7 +80,7 @@ func parseICEServersJSON(raw json.RawMessage) []webrtc.ICEServer {
 	json.Unmarshal(raw, &rawIce)
 	var out []webrtc.ICEServer
 	for _, s := range rawIce {
-		ice := webrtc.ICEServer{URLs: s.URLs}
+		ice := webrtc.ICEServer{URLs: common.NormalizeICEURLs(s.URLs)}
 		if s.Username != "" {
 			ice.Username = s.Username
 			ice.Credential = s.Credential
@@ -91,7 +90,7 @@ func parseICEServersJSON(raw json.RawMessage) []webrtc.ICEServer {
 	return out
 }
 
-func getConnection(dialer N.Dialer, cookieStr, confURL string, cfg TMConfig) (*ConnInfo, error) {
+func getConnection(dialer N.Dialer, cookieStr, confURL string, cfg TelemostConfig) (*ConnInfo, error) {
 	r, status, err := tmRequest(dialer, "GET",
 		"/conferences/"+confURL+"/connection?next_gen_media_platform_allowed=true&display_name=Headless&waiting_room_supported=true",
 		nil, cookieStr, cfg)
@@ -127,7 +126,7 @@ func getConnection(dialer N.Dialer, cookieStr, confURL string, cfg TMConfig) (*C
 	}, nil
 }
 
-func joinExistingConference(dialer N.Dialer, cookieStr, conferenceURI string, cfg TMConfig, logger logger.ContextLogger) (*ConnInfo, error) {
+func joinExistingConference(dialer N.Dialer, cookieStr, conferenceURI string, cfg TelemostConfig, logger logger.ContextLogger) (*ConnInfo, error) {
 	conferenceURI = strings.TrimSpace(conferenceURI)
 	if conferenceURI == "" {
 		return nil, fmt.Errorf("empty -tm-link")
@@ -143,7 +142,7 @@ func joinExistingConference(dialer N.Dialer, cookieStr, conferenceURI string, cf
 	return info, nil
 }
 
-func CreateAndJoinCall(dialer N.Dialer, cookieStr string, cfg TMConfig, logger logger.ContextLogger) (*ConnInfo, error) {
+func CreateAndJoinCall(dialer N.Dialer, cookieStr string, cfg TelemostConfig, logger logger.ContextLogger) (*ConnInfo, error) {
 	logger.Info("[auth] Creating conference...")
 	r, status, err := tmRequest(dialer, "POST", "/conferences?next_gen_media_platform_allowed=true",
 		struct{}{}, cookieStr, cfg)
@@ -542,7 +541,7 @@ func (b *Bridge) parseICEServers(sh map[string]any) {
 				}
 			}
 		}
-		ice := webrtc.ICEServer{URLs: urls}
+		ice := webrtc.ICEServer{URLs: common.NormalizeICEURLs(urls)}
 		if u, ok := sm["username"].(string); ok && u != "" {
 			ice.Username = u
 			ice.Credential, _ = sm["credential"].(string)
@@ -725,6 +724,8 @@ func (b *Bridge) initRelay() {
 	b.subSeq = 0
 	b.initBundleSent = false
 	relay := NewSFURelay(b.logger)
+	relay.dialer = b.dialer
+	relay.dnsRouter = b.dnsRouter
 	relay.readBufSize = b.readBuf
 	obf, err := tunnel.NewTunnelObfuscator(tunnel.DeriveSecretFromJoinLink(b.connInfo.ConferenceURI))
 	if err != nil {
@@ -777,9 +778,7 @@ func (b *Bridge) Run() {
 	wsHeader := headless.ChromeWindows.Headers(headless.DestWebSocket)
 	wsHeader.Set("Origin", tmOrigin)
 	wsDialer := headless.ChromeWindows.WebSocketDialer(headless.TLSOptions{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return b.dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-		},
+		DialContext: common.DialContext(b.dialer),
 	})
 	for {
 		b.logger.Debug("[tm-ws] Connecting...")

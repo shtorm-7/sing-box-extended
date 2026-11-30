@@ -3,6 +3,11 @@ package headlessapi
 import (
 	"fmt"
 
+	"github.com/sagernet/sing-box/adapter"
+	N "github.com/sagernet/sing/common/network"
+
+	"github.com/pion/transport/v4/stdnet"
+
 	headless "github.com/kulikov0/headless-client"
 	"github.com/kulikov0/headless-client/webrtc"
 )
@@ -11,7 +16,11 @@ type Options struct {
 	Profile            headless.Profile
 	AnswerAsDTLSServer bool
 	Configure          func(*webrtc.SettingEngine)
+	Dialer             N.Dialer
+	DNSRouter          adapter.DNSRouter
 }
+
+const multicastDNSDisabled = 1
 
 func resolveProfile(options Options) headless.Profile {
 	if options.Profile == (headless.Profile{}) {
@@ -31,6 +40,12 @@ func WebRTCSettingEngine(options Options) (webrtc.SettingEngine, error) {
 	if options.Configure != nil {
 		options.Configure(&settingEngine)
 	}
+	localNetwork, err := stdnet.NewNet()
+	if err != nil {
+		return webrtc.SettingEngine{}, err
+	}
+	settingEngine.SetNet(&iceNetwork{local: localNetwork, dialer: options.Dialer, dnsRouter: options.DNSRouter})
+	settingEngine.SetICEMulticastDNSMode(multicastDNSDisabled)
 	if options.AnswerAsDTLSServer {
 		if err := settingEngine.SetAnsweringDTLSRole(webrtc.DTLSRoleServer); err != nil {
 			return webrtc.SettingEngine{}, fmt.Errorf("set answering dtls role: %w", err)

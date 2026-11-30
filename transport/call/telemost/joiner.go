@@ -1,10 +1,8 @@
 package telemost
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,7 +15,6 @@ import (
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing-box/transport/call/tunnel/rtc"
 	"github.com/sagernet/sing/common/logger"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
 	"github.com/google/uuid"
@@ -117,9 +114,7 @@ func NewTelemostJoiner(logger logger.ContextLogger, dialer N.Dialer, dnsRouter a
 
 func (j *TelemostJoiner) tlsOptions() headless.TLSOptions {
 	return headless.TLSOptions{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return j.dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-		},
+		DialContext: common.DialContext(j.dialer),
 	}
 }
 
@@ -356,7 +351,7 @@ func (j *TelemostJoiner) getConnection() error {
 	}
 	json.Unmarshal(conn.ClientConfig.ICEServers, &rawIce)
 	for _, s := range rawIce {
-		ice := webrtc.ICEServer{URLs: s.URLs}
+		ice := webrtc.ICEServer{URLs: common.NormalizeICEURLs(s.URLs)}
 		if s.Username != "" {
 			ice.Username = s.Username
 			ice.Credential = s.Credential
@@ -424,7 +419,7 @@ func (j *TelemostJoiner) initPC() {
 	config := webrtc.Configuration{ICEServers: j.iceServers}
 
 	newAPI := func() (*webrtc.API, error) {
-		return NewAPI(func(settingEngine *webrtc.SettingEngine) {
+		return NewAPI(j.dialer, j.dnsRouter, func(settingEngine *webrtc.SettingEngine) {
 			settingEngine.DetachDataChannels()
 			if j.PCConfig != nil {
 				j.PCConfig.ConfigureSettingEngine(settingEngine)
@@ -886,7 +881,7 @@ func (j *TelemostJoiner) parseICEServersFromHello(sh map[string]any) {
 				}
 			}
 		}
-		ice := webrtc.ICEServer{URLs: common.ResolveICEHosts(urls, j.dnsRouter, j.dialer, j.logger, "telemost-joiner")}
+		ice := webrtc.ICEServer{URLs: common.NormalizeICEURLs(urls)}
 		if u, ok := sm["username"].(string); ok && u != "" {
 			ice.Username = u
 			ice.Credential, _ = sm["credential"].(string)
@@ -913,9 +908,7 @@ func (j *TelemostJoiner) connectAndRun() {
 	dialer := headless.ChromeWindows.WebSocketDialer(headless.TLSOptions{
 		ServerName:         hostname,
 		InsecureSkipVerify: true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return j.dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-		},
+		DialContext:        common.DialContext(j.dialer),
 	})
 	dialer.HandshakeTimeout = 10 * time.Second
 	dialer.WriteBufferSize = 65536

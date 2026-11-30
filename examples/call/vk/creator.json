@@ -11,8 +11,10 @@
     {
       "type": "call",
       "tag": "call-in",
+      // The creator detects the tunnel mode from the joiner.
       "platform": "vk",
       "read_buffer": 32768,
+      "max_buffered_amount": 1048576,
       "cookies": [
         { "name": "remixsid", "value": "" },
         { "name": "remixnsid", "value": "" },

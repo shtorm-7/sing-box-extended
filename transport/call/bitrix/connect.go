@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing-box/transport/call/tunnel/rtc"
@@ -12,7 +13,7 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-func ConnectJoiner(ctx context.Context, joinLink, displayName, mode string, readBuf int, dialer N.Dialer, logger logger.ContextLogger) (*tunnel.RelayBridge, error) {
+func ConnectJoiner(ctx context.Context, joinLink, displayName, mode string, readBuf int, dialer N.Dialer, dnsRouter adapter.DNSRouter, logger logger.ContextLogger, maximumBufferedAmounts ...uint64) (*tunnel.RelayBridge, error) {
 	if displayName == "" {
 		displayName = "Joiner"
 	}
@@ -36,6 +37,10 @@ func ConnectJoiner(ctx context.Context, joinLink, displayName, mode string, read
 		return nil, fmt.Errorf("bitrix: encode params: %w", err)
 	}
 	joiner := NewBitrixJoiner(logger, nil, dialer)
+	joiner.dnsRouter = dnsRouter
+	if len(maximumBufferedAmounts) > 0 {
+		joiner.maximumBufferedAmount = maximumBufferedAmounts[0]
+	}
 	tunCh := make(chan tunnel.DataTunnel, 1)
 	joiner.OnConnected = func(tun tunnel.DataTunnel) {
 		select {

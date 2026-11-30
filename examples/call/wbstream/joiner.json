@@ -19,9 +19,10 @@
       "type": "call",
       "tag": "call-out",
       "platform": "wbstream",
-      // dc = fast data channel, video = slow VP8-smuggled (default)
+      // Supported modes are "dc" (default) and "video".
       "mode": "dc",
       "read_buffer": 32768,
+      "max_buffered_amount": 1048576,
       "join_link": ""
     }
   ],

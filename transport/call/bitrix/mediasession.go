@@ -22,15 +22,16 @@ const (
 )
 
 type MediaParams struct {
-	Signal    *Signal
-	Alias     string
-	Mode      string
-	FPS       int
-	Batch     int
-	Reliable  bool
-	DualTrack bool
-	ReadBuf   int
-	Logger    logger.ContextLogger
+	Signal                *Signal
+	Alias                 string
+	Mode                  string
+	FPS                   int
+	Batch                 int
+	Reliable              bool
+	DualTrack             bool
+	ReadBuf               int
+	MaximumBufferedAmount uint64
+	Logger                logger.ContextLogger
 }
 
 type MediaSession struct {
@@ -254,7 +255,11 @@ func (s *MediaSession) maybeStartDCTunnel() {
 	if readBuf == 0 {
 		readBuf = common.DCBufSize
 	}
-	dctun := rtc.NewChunkedDCTunnelFromRaw(readWrapped, writeWrapped, s.obf, readBuf, s.p.Logger)
+	maximumBufferedAmount := s.p.MaximumBufferedAmount
+	if maximumBufferedAmount == 0 {
+		maximumBufferedAmount = common.MaximumDataChannelBufferedAmount
+	}
+	dctun := rtc.NewChunkedDCTunnelFromRaw(readWrapped, writeWrapped, pubDC, s.obf, readBuf, maximumBufferedAmount, s.p.Logger)
 	s.mu.Lock()
 	s.dctun = dctun
 	s.mu.Unlock()

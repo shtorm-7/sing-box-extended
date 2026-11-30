@@ -1,12 +1,10 @@
 package vk
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,14 +13,12 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing-box/transport/call/headlessapi"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing-box/transport/call/tunnel/rtc"
 	"github.com/sagernet/sing-box/transport/call/wtsignal"
 	"github.com/sagernet/sing/common/logger"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
 	headless "github.com/kulikov0/headless-client"
@@ -38,6 +34,8 @@ const (
 const vkOrigin = "https://vk.ru"
 
 const vkTopologyDirect = "DIRECT"
+
+var errVKServerTopology = errors.New("VK moved this call to server topology, it cannot be tunneled, create a new call and connect again")
 
 type vkAuthRottenError struct {
 	Code string
@@ -63,6 +61,7 @@ type VKAuthParams struct {
 	VP8FPS          int    `json:"vp8Fps"`
 	VP8Batch        int    `json:"vp8Batch"`
 	DualTrack       bool   `json:"dualTrack"`
+	Reliable        bool   `json:"reliable"`
 }
 
 type VKJoinResponse struct {
@@ -106,11 +105,14 @@ type VKJoiner struct {
 	vp8FPS         int
 	vp8Batch       int
 	dualTrack      bool
+	reliable       bool
+	reliableTunnel *rtc.MultiTrackKCPTunnel
 	remoteSet      bool
 	pendingICE     []webrtc.ICECandidateInit
 
 	configAck        tunnel.ConfigAckTracker
 	reconnectAttempt atomic.Int32
+	serverTopology   atomic.Bool
 	stopCh           chan struct{}
 	stopOnce         sync.Once
 }
@@ -127,52 +129,52 @@ func NewVKJoiner(logger logger.ContextLogger, pcConfig common.PeerConnectionConf
 	}
 }
 
-func (h *VKJoiner) RunWithParams(jsonParams string) {
+func (h *VKJoiner) RunWithParams(jsonParams string) error {
 	var params VKAuthParams
 	if err := json.Unmarshal([]byte(jsonParams), &params); err != nil {
 		h.logger.Error(fmt.Sprintf("vk-joiner: failed to parse auth params: %v", err))
-		return
+		return err
 	}
 	h.authParams = &params
 	obf, err := tunnel.NewTunnelObfuscator(tunnel.DeriveSecretFromJoinLink(params.JoinLink))
 	if err != nil {
 		h.logger.Error(fmt.Sprintf("vk-joiner: obfuscator init failed: %v", err))
-		return
+		return err
 	}
 	h.obf = obf
 	h.vp8FPS = params.VP8FPS
 	h.vp8Batch = params.VP8Batch
-	// h.dualTrack = params.DualTrack // temporarily disabled for VK joiners
+	h.reliable = params.Reliable
 	h.logger.Debug("vk-joiner: auth params received")
 	h.logger.Debug(fmt.Sprintf("vk-joiner: obf key-source=%q localEpoch=0x%08x", params.JoinLink, obf.LocalEpoch()))
-	h.logger.Debug(fmt.Sprintf("vk-joiner:   appVersion=%s protocolVersion=%s vp8Fps=%d vp8Batch=%d",
-		params.AppVersion, params.ProtocolVersion, params.VP8FPS, params.VP8Batch))
+	h.logger.Debug(fmt.Sprintf("vk-joiner:   appVersion=%s protocolVersion=%s vp8Fps=%d vp8Batch=%d reliable=%v",
+		params.AppVersion, params.ProtocolVersion, params.VP8FPS, params.VP8Batch, params.Reliable))
 	h.logger.Info("vk-joiner: connecting")
 	if err := h.runOnce(); err != nil {
 		h.logger.Error(fmt.Sprintf("vk-joiner: %v", err))
-		return
+		return err
 	}
 	for {
 		if h.isClosed() {
-			return
+			return nil
 		}
 		h.logger.Info("vk-joiner: tunnel lost")
 		if !h.waitBeforeRetry(int(h.reconnectAttempt.Load())) {
-			return
+			return nil
 		}
 		attempt := h.reconnectAttempt.Add(1)
 		if h.isClosed() {
-			return
+			return nil
 		}
 		if int(attempt) > vkMaxReconnectAttempts {
 			h.logger.Warn(fmt.Sprintf("vk-joiner: gave up after %d consecutive reconnect attempts", vkMaxReconnectAttempts))
-			return
+			return fmt.Errorf("vk-joiner: gave up after %d consecutive reconnect attempts", vkMaxReconnectAttempts)
 		}
 		h.logger.Info(fmt.Sprintf("vk-joiner: reconnect attempt #%d", attempt))
 		if err := h.runOnce(); err != nil {
-			if _, ok := errors.AsType[*vkAuthRottenError](err); ok {
+			if _, authRotten := errors.AsType[*vkAuthRottenError](err); authRotten || errors.Is(err, errVKServerTopology) {
 				h.logger.Error(fmt.Sprintf("vk-joiner: %v, surrendering", err))
-				return
+				return err
 			}
 			h.logger.Warn(fmt.Sprintf("vk-joiner: %v, will retry", err))
 		}
@@ -180,21 +182,34 @@ func (h *VKJoiner) RunWithParams(jsonParams string) {
 }
 
 func (h *VKJoiner) Close() {
-	h.stopOnce.Do(func() { close(h.stopCh) })
-	StopCaptchaProxy()
-	h.vkMu.Lock()
-	sfu := h.sfu
-	h.sfu = nil
-	h.vkMu.Unlock()
-	if sfu != nil {
-		sfu.Close()
-	}
-	if h.vp8tunnel != nil {
-		h.vp8tunnel.Stop()
-	}
-	if h.pc != nil {
-		h.pc.Close()
-	}
+	h.stopOnce.Do(func() {
+		close(h.stopCh)
+		StopCaptchaProxy()
+		h.vkMu.Lock()
+		sfu := h.sfu
+		h.sfu = nil
+		h.vkMu.Unlock()
+		if sfu != nil {
+			sfu.Close()
+		}
+		if h.reliableTunnel != nil {
+			h.reliableTunnel.StopLayer()
+		}
+		if h.vp8tunnel != nil {
+			h.vp8tunnel.Stop()
+		}
+		if h.pc != nil {
+			h.pc.Close()
+		}
+	})
+}
+
+func (h *VKJoiner) MarkConfigAcked() { h.configAck.Mark() }
+
+func (h *VKJoiner) failForServerTopology(reason string) {
+	h.logger.Debug(fmt.Sprintf("vk-joiner: %s -> %v", reason, errVKServerTopology))
+	h.serverTopology.Store(true)
+	h.closeTransport()
 }
 
 func (h *VKJoiner) closeTransport() {
@@ -212,10 +227,11 @@ func (h *VKJoiner) runOnce() error {
 		return err
 	}
 	h.connectSFU()
+	if h.serverTopology.Load() {
+		return errVKServerTopology
+	}
 	return nil
 }
-
-func (h *VKJoiner) MarkConfigAcked() { h.configAck.Mark() }
 
 func (h *VKJoiner) waitBeforeRetry(attempt int) bool {
 	delay := common.BackoffWithJitter(attempt, vkReconnectInitialDelay, vkReconnectMaxDelay)
@@ -252,6 +268,10 @@ func (h *VKJoiner) resetSessionState() {
 		h.sym.Stop()
 		h.sym = nil
 	}
+	if h.reliableTunnel != nil {
+		h.reliableTunnel.StopLayer()
+		h.reliableTunnel = nil
+	}
 	if h.vp8tunnel != nil {
 		h.vp8tunnel.Stop()
 		h.vp8tunnel = nil
@@ -270,28 +290,6 @@ func (h *VKJoiner) resetSessionState() {
 	h.pendingICE = nil
 	h.remotePeerID = nil
 	h.joinResp = nil
-}
-
-func (h *VKJoiner) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	return h.Dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-}
-
-func (h *VKJoiner) resolveHost(host string) (string, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return host, nil
-	}
-	rd, hasRD := h.Dialer.(dialer.ResolveDialer)
-	if h.DNSRouter == nil || !hasRD {
-		return "", fmt.Errorf("no DNS router available to resolve %s", host)
-	}
-	addrs, err := h.DNSRouter.Lookup(context.Background(), host, rd.QueryOptions())
-	if err != nil {
-		return "", err
-	}
-	if len(addrs) == 0 {
-		return "", fmt.Errorf("no addresses for %s", host)
-	}
-	return addrs[0].String(), nil
 }
 
 func (h *VKJoiner) joinCall() error {
@@ -313,21 +311,24 @@ func (h *VKJoiner) joinCall() error {
 		"isVideo":         {"true"},
 		"isAudio":         {"false"},
 		"mediaSettings":   {`{"isAudioEnabled":false,"isVideoEnabled":true,"isScreenSharingEnabled":` + screenFlag + `}`},
-		"format":          {"json"},
+		"format":          {"JSON"},
 	}
 	client := &http.Client{
 		Timeout: 15 * time.Second,
 		Transport: headless.ChromeWindows.Transport(headless.TLSOptions{
 			ServerName:  parsed.Hostname(),
-			DialContext: h.dialContext,
+			DialContext: common.DialContext(h.Dialer),
 		}),
 	}
 	req, err := http.NewRequest("POST", apiURL, strings.NewReader(body.Encode()))
 	if err != nil {
 		return fmt.Errorf("new request: %w", err)
 	}
+	req.Header = headless.ChromeWindows.Headers(headless.DestEmpty)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", headless.ChromeWindows.UserAgent())
+	req.Header.Set("Origin", vkOrigin)
+	req.Header.Set("Referer", vkOrigin+"/")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	h.logger.Debug("vk-joiner: calling joinConversationByLink...")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -359,30 +360,23 @@ func (h *VKJoiner) connectSFU() {
 		h.logger.Error("vk-joiner: no wt_endpoint in join response, cannot connect")
 		return
 	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		h.logger.Error(fmt.Sprintf("vk-joiner: bad endpoint URL: %s", common.MaskError(err)))
-		return
-	}
-	hostname := parsed.Hostname()
-	resolvedIP, err := h.resolveHost(hostname)
-	if err != nil {
-		h.logger.Error(fmt.Sprintf("vk-joiner: DNS resolve failed: %s", common.MaskError(err)))
-		return
-	}
-	h.logger.Debug(fmt.Sprintf("vk-joiner: resolved %s -> %s", common.MaskAddr(hostname), common.MaskAddr(resolvedIP)))
 	capabilities := "2F7F"
 	wtURL := endpoint +
 		"&platform=WEB" +
 		"&appVersion=" + h.authParams.AppVersion +
 		"&version=" + h.authParams.ProtocolVersion +
 		"&device=browser&capabilities=" + capabilities + "&clientType=VK&tgt=join&compression=deflate-raw"
-	sfu, err := wtsignal.Dial(wtURL, hostname, resolvedIP, vkOrigin)
+	sfu, err := wtsignal.Dial(wtURL, vkOrigin, h.Dialer, h.DNSRouter)
 	if err != nil {
 		h.logger.Error(fmt.Sprintf("vk-joiner: WebTransport connect failed: %s", common.MaskError(err)))
 		return
 	}
 	h.vkMu.Lock()
+	if h.isClosed() {
+		h.vkMu.Unlock()
+		sfu.Close()
+		return
+	}
 	h.sfu = sfu
 	h.vkSeq = 0
 	h.vkMu.Unlock()
@@ -476,8 +470,7 @@ func (h *VKJoiner) handleVKMessage(raw []byte) {
 			topo, _ := msg["topology"].(string)
 			h.logger.Debug(fmt.Sprintf("vk-joiner: topology: %s", topo))
 			if topo != "" && topo != vkTopologyDirect {
-				h.logger.Debug(fmt.Sprintf("vk-joiner: %s topology -> closing transport to reconnect and recover DIRECT", topo))
-				h.closeTransport()
+				h.failForServerTopology(topo + " topology")
 			}
 		case "participant-joined", "participant-added":
 			h.logger.Debug(fmt.Sprintf("vk-joiner: <- %s", notif))
@@ -501,6 +494,10 @@ func (h *VKJoiner) handleConnection(msg map[string]any) {
 	if conv, ok := msg["conversation"].(map[string]any); ok {
 		topo, _ := conv["topology"].(string)
 		h.logger.Debug(fmt.Sprintf("vk-joiner: connection topology=%q", topo))
+		if topo != "" && topo != vkTopologyDirect {
+			h.failForServerTopology("joined under " + topo)
+			return
+		}
 	}
 	convParams, ok := msg["conversationParams"].(map[string]any)
 	if !ok {
@@ -532,12 +529,12 @@ func (h *VKJoiner) initPC() {
 	var iceServers []webrtc.ICEServer
 	if len(h.joinResp.StunServer.URLs) > 0 {
 		iceServers = append(iceServers, webrtc.ICEServer{
-			URLs: common.ResolveICEHosts(h.joinResp.StunServer.URLs, h.DNSRouter, h.Dialer, h.logger, "vk-joiner"),
+			URLs: common.NormalizeICEURLs(h.joinResp.StunServer.URLs),
 		})
 	}
 	if len(h.joinResp.TurnServer.URLs) > 0 {
 		iceServers = append(iceServers, webrtc.ICEServer{
-			URLs:       common.ResolveICEHosts(h.joinResp.TurnServer.URLs, h.DNSRouter, h.Dialer, h.logger, "vk-joiner"),
+			URLs:       common.NormalizeICEURLs(h.joinResp.TurnServer.URLs),
 			Username:   h.joinResp.TurnServer.Username,
 			Credential: h.joinResp.TurnServer.Credential,
 		})
@@ -586,7 +583,7 @@ func (h *VKJoiner) initPC() {
 				h.reconnectAttempt.Store(0)
 				h.logger.Info("vk-joiner: === DC TUNNEL CONNECTED ===")
 				if h.OnConnected != nil {
-					h.OnConnected(rtc.NewDCTunnel(dc, h.obf, common.RTPBufSize, h.logger))
+					h.OnConnected(rtc.NewDCTunnel(dc, h.obf, common.RTPBufSize, common.MaximumDataChannelBufferedAmount, h.logger))
 				}
 			}
 		})
@@ -613,7 +610,11 @@ func (h *VKJoiner) initPC() {
 			h.vp8tunnel.Start(h.vp8FPS, h.vp8Batch)
 			var downlink tunnel.DataTunnel = h.vp8tunnel
 			trackCount := 1
-			if h.dualTrack {
+			if h.reliable {
+				h.reliableTunnel = rtc.NewMultiTrackKCPTunnel(rtc.NewMultiTrackTunnel([]*rtc.VP8DataTunnel{h.vp8tunnel}), h.logger)
+				downlink = h.reliableTunnel
+				h.logger.Debug("vk-joiner: per-track kcp reliability active over video tunnel")
+			} else if h.dualTrack {
 				writer := rtc.NewScreenWriter(h.obf, "screen-up", h.logger)
 				writer.Reconfigure(h.vp8tunnel.FPS(), h.vp8tunnel.Batch())
 				writer.SetSend(h.producerScreen.send)
@@ -626,7 +627,7 @@ func (h *VKJoiner) initPC() {
 			vp8tun := h.vp8tunnel
 			if !h.configAck.Acknowledged() {
 				acked, cancel := h.configAck.Arm()
-				go tunnel.SendVP8ConfigUntilAcked(acked, cancel, h.stopCh, vp8tun,
+				go tunnel.SendVP8ConfigUntilAcked(acked, cancel, h.stopCh, downlink,
 					vp8tun.FPS(), vp8tun.Batch(), trackCount, h.logger, "vk-joiner")
 				h.logger.Debug(fmt.Sprintf("vk-joiner: pushed vp8 config to creator fps=%d batch=%d trackCount=%d", vp8tun.FPS(), vp8tun.Batch(), trackCount))
 			}

@@ -36,8 +36,8 @@ func RunVKAuth(dialer N.Dialer, joinLink, displayName string, logger logger.Cont
 	client := common.HttpClient(dialer)
 	httpPost := func(targetURL string, form url.Values, extraHeaders map[string]string) (map[string]any, error) {
 		req, _ := http.NewRequest("POST", targetURL, strings.NewReader(form.Encode()))
+		req.Header = headless.ChromeWindows.Headers(headless.DestEmpty)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("User-Agent", headless.ChromeWindows.UserAgent())
 		req.Header.Set("Origin", "https://vk.ru")
 		req.Header.Set("Referer", "https://vk.ru/")
 		for k, v := range extraHeaders {
@@ -58,16 +58,19 @@ func RunVKAuth(dialer N.Dialer, joinLink, displayName string, logger logger.Cont
 		}
 		return result, nil
 	}
-	cfg := &vkAuthConfig{
+	config := &vkAuthConfig{
 		AppID:           "6287487",
 		ApiVersion:      "5.282",
 		AppVersion:      "1.1",
 		ProtocolVersion: "5",
 	}
-	logger.Debug(fmt.Sprintf("vk-auth: appID=%s api=%s appVersion=%s proto=%s", cfg.AppID, cfg.ApiVersion, cfg.AppVersion, cfg.ProtocolVersion))
+	logger.Debug(fmt.Sprintf("vk-auth: appID=%s api=%s appVersion=%s proto=%s", config.AppID, config.ApiVersion, config.AppVersion, config.ProtocolVersion))
+	vkMethodURL := func(method string) string {
+		return "https://web.api.vk.ru/method/" + method + "?v=" + config.ApiVersion + "&client_id=" + config.AppID
+	}
 	logger.Info("vk-auth: getting anonymous token")
 	anonResp, err := httpPost("https://login.vk.ru/?act=get_anonym_token", url.Values{
-		"client_id": {cfg.AppID},
+		"client_id": {config.AppID},
 	}, nil)
 	if err != nil {
 		return "", fmt.Errorf("get_anonym_token: %w", err)
@@ -78,37 +81,36 @@ func RunVKAuth(dialer N.Dialer, joinLink, displayName string, logger logger.Cont
 		return "", fmt.Errorf("empty access_token: %v", anonResp)
 	}
 	logger.Debug("vk-auth: anon token OK")
-	auth := map[string]string{"Authorization": "Bearer " + accessToken}
 	logger.Info("vk-auth: getting call settings")
-	settingsResp, err := httpPost("https://api.vk.ru/method/calls.getSettings", url.Values{
-		"v": {cfg.ApiVersion},
-	}, auth)
+	settingsResp, err := httpPost(vkMethodURL("calls.getSettings"), url.Values{
+		"access_token": {accessToken},
+	}, nil)
 	if err != nil {
 		return "", fmt.Errorf("calls.getSettings: %w", err)
 	}
 	if respObj, ok := settingsResp["response"].(map[string]any); ok {
 		if settings, ok := respObj["settings"].(map[string]any); ok {
 			if pk, ok := settings["public_key"].(string); ok {
-				cfg.PublicKey = pk
+				config.PublicKey = pk
 			}
 		}
 	}
-	logger.Debug(fmt.Sprintf("vk-auth: publicKey=%s", cfg.PublicKey))
+	logger.Debug(fmt.Sprintf("vk-auth: publicKey=%s", config.PublicKey))
 	logger.Info("vk-auth: getting call preview")
-	previewResp, err := httpPost("https://api.vk.ru/method/calls.getCallPreview", url.Values{
-		"v":            {cfg.ApiVersion},
+	previewResp, err := httpPost(vkMethodURL("calls.getCallPreview"), url.Values{
+		"access_token": {accessToken},
 		"vk_join_link": {joinLink},
-	}, auth)
+	}, nil)
 	if err == nil {
 		if respObj, ok := previewResp["response"].(map[string]any); ok {
 			if okLink, ok := respObj["ok_join_link"].(string); ok {
-				cfg.OkJoinLink = okLink
+				config.OkJoinLink = okLink
 			}
 		}
 	}
 	logger.Info("vk-auth: getting call token")
 	callParams := url.Values{
-		"v":            {cfg.ApiVersion},
+		"access_token": {accessToken},
 		"vk_join_link": {joinLink},
 		"name":         {displayName},
 	}
@@ -116,7 +118,7 @@ func RunVKAuth(dialer N.Dialer, joinLink, displayName string, logger logger.Cont
 	var apiBaseURL string
 	var okJoinLink string
 	for range 5 {
-		callResp, err := httpPost("https://api.vk.ru/method/calls.getAnonymousToken", callParams, auth)
+		callResp, err := httpPost(vkMethodURL("calls.getAnonymousToken"), callParams, nil)
 		if err != nil {
 			return "", fmt.Errorf("getAnonymousToken: %w", err)
 		}
@@ -144,7 +146,7 @@ func RunVKAuth(dialer N.Dialer, joinLink, displayName string, logger logger.Cont
 					captchaAttempt = "1"
 				}
 				callParams = url.Values{
-					"v":                {cfg.ApiVersion},
+					"access_token":     {accessToken},
 					"vk_join_link":     {joinLink},
 					"name":             {displayName},
 					"captcha_key":      {""},
@@ -179,15 +181,15 @@ func RunVKAuth(dialer N.Dialer, joinLink, displayName string, logger logger.Cont
 	sessionData, _ := json.Marshal(map[string]any{
 		"version":        2,
 		"device_id":      deviceID,
-		"client_version": cfg.AppVersion,
+		"client_version": config.AppVersion,
 		"client_type":    "SDK_JS",
 	})
 	okResp, err := httpPost(baseURL, url.Values{
 		"method":          {"auth.anonymLogin"},
 		"session_data":    {string(sessionData)},
-		"application_key": {cfg.PublicKey},
-		"format":          {"json"},
-	}, nil)
+		"application_key": {config.PublicKey},
+		"format":          {"JSON"},
+	}, map[string]string{"Sec-Fetch-Site": "cross-site"})
 	if err != nil {
 		return "", fmt.Errorf("anonymLogin: %w", err)
 	}
@@ -198,19 +200,19 @@ func RunVKAuth(dialer N.Dialer, joinLink, displayName string, logger logger.Cont
 	logger.Debug("vk-auth: OK.ru session OK")
 	finalJoinLink := okJoinLink
 	if finalJoinLink == "" {
-		finalJoinLink = cfg.OkJoinLink
+		finalJoinLink = config.OkJoinLink
 	}
 	if finalJoinLink == "" {
 		finalJoinLink = joinLink
 	}
 	result := map[string]string{
 		"sessionKey":      sessionKey,
-		"applicationKey":  cfg.PublicKey,
+		"applicationKey":  config.PublicKey,
 		"apiBaseURL":      baseURL,
 		"joinLink":        finalJoinLink,
 		"anonymToken":     callToken,
-		"appVersion":      cfg.AppVersion,
-		"protocolVersion": cfg.ProtocolVersion,
+		"appVersion":      config.AppVersion,
+		"protocolVersion": config.ProtocolVersion,
 	}
 	jsonBytes, _ := json.Marshal(result)
 	logger.Debug("vk-auth: done")

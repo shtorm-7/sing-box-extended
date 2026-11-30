@@ -221,7 +221,7 @@ func authAndJoin(dialer N.Dialer, cookieStr, okJoinLink string, cfg VKConfig) (*
 	r, err = httpPost(dialer, apiBaseURL, url.Values{
 		"method": {"auth.anonymLogin"}, "application_key": {appKey},
 		"format": {"json"}, "session_data": {string(sd)},
-	}, nil)
+	}, map[string]string{"Sec-Fetch-Site": "cross-site"})
 	if err != nil {
 		return nil, fmt.Errorf("auth.anonymLogin: %w", err)
 	}
@@ -237,7 +237,7 @@ func authAndJoin(dialer N.Dialer, cookieStr, okJoinLink string, cfg VKConfig) (*
 		"method": {"vchat.joinConversationByLink"}, "session_key": {okAuth.SessionKey},
 		"application_key": {appKey}, "format": {"json"}, "joinLink": {okJoinLink},
 		"isVideo": {"true"}, "isAudio": {"false"}, "mediaSettings": {string(ms)},
-	}, nil)
+	}, map[string]string{"Sec-Fetch-Site": "cross-site"})
 	if err != nil {
 		return nil, fmt.Errorf("vchat.joinConversationByLink: %w", err)
 	}
@@ -274,8 +274,8 @@ func httpPost(dialer N.Dialer, endpoint string, form url.Values, extraHeaders ma
 	if err != nil {
 		return nil, err
 	}
+	req.Header = headless.ChromeWindows.Headers(headless.DestEmpty)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", headless.ChromeWindows.UserAgent())
 	req.Header.Set("Origin", "https://vk.ru")
 	req.Header.Set("Referer", "https://vk.ru/")
 	for k, v := range extraHeaders {

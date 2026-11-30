@@ -19,6 +19,8 @@
       "type": "call",
       "tag": "call-out",
       "platform": "vk",
+      // Supported modes are "video" (default) and "video+kcp".
+      "mode": "video+kcp",
       "read_buffer": 32768,
       "join_link": ""
     }

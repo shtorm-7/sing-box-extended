@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/headlessapi"
+	N "github.com/sagernet/sing/common/network"
 
 	"github.com/google/uuid"
 	headless "github.com/kulikov0/headless-client"
@@ -111,7 +113,7 @@ func (c *Client) Do(method, path string, body any) ([]byte, int, error) {
 	}
 	client := c.HTTP
 	if client == nil {
-		client = headless.ChromeWindows.HTTPClient()
+		return nil, 0, fmt.Errorf("telemost: missing HTTP client")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -143,7 +145,7 @@ func (c *Client) RequestStates(joinURI, peerID string) error {
 	return nil
 }
 
-func NewAPI(configure func(*webrtc.SettingEngine)) (*webrtc.API, error) {
+func NewAPI(dialer N.Dialer, dnsRouter adapter.DNSRouter, configure func(*webrtc.SettingEngine)) (*webrtc.API, error) {
 	mediaEngine := &webrtc.MediaEngine{}
 	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
 		return nil, err
@@ -160,14 +162,16 @@ func NewAPI(configure func(*webrtc.SettingEngine)) (*webrtc.API, error) {
 			Profile:            headless.ChromeWindows,
 			AnswerAsDTLSServer: true,
 			Configure:          configure,
+			Dialer:             dialer,
+			DNSRouter:          dnsRouter,
 		},
 		webrtc.WithMediaEngine(mediaEngine),
 		webrtc.WithInterceptorRegistry(registry),
 	)
 }
 
-func NewPeerConnection(config webrtc.Configuration) (*webrtc.PeerConnection, error) {
-	api, err := NewAPI(nil)
+func NewPeerConnection(config webrtc.Configuration, dialer N.Dialer, dnsRouter adapter.DNSRouter) (*webrtc.PeerConnection, error) {
+	api, err := NewAPI(dialer, dnsRouter, nil)
 	if err != nil {
 		return nil, err
 	}

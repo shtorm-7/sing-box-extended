@@ -78,12 +78,19 @@ func UpdateCookieFile(path string, updates map[string]string) error {
 	return os.WriteFile(path, out, 0o600)
 }
 
+func DialContext(dialer N.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if dialer == nil {
+			return nil, fmt.Errorf("call: missing sing-box dialer")
+		}
+		return dialer.DialContext(ctx, network, M.ParseSocksaddr(address))
+	}
+}
+
 func HttpClient(dialer N.Dialer) *http.Client {
 	return &http.Client{
 		Transport: headless.ChromeWindows.Transport(headless.TLSOptions{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-			},
+			DialContext: DialContext(dialer),
 		}),
 	}
 }

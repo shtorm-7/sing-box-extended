@@ -9,7 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/common"
+	"github.com/sagernet/sing-box/transport/call/headlessapi"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing-box/transport/call/tunnel/rtc"
 	"github.com/sagernet/sing/common/logger"
@@ -38,20 +40,26 @@ type dcConn struct {
 }
 
 type TunnelRelay struct {
+	dnsRouter   adapter.DNSRouter
 	pc          *webrtc.PeerConnection
 	remoteSet   bool
 	pending     []webrtc.ICECandidateInit
 	externalICE func(*webrtc.ICECandidate)
 	externalCSC func(webrtc.PeerConnectionState)
 
-	dc    *webrtc.DataChannel
-	dcMu  sync.Mutex
-	conns sync.Map
+	dc                    *webrtc.DataChannel
+	dcMu                  sync.Mutex
+	flowGate              *rtc.DCFlowGate
+	maximumBufferedAmount uint64
+	conns                 sync.Map
 
-	sampleTrack *webrtc.TrackLocalStaticSample
-	tun         *rtc.VP8DataTunnel
-	obf         *tunnel.TunnelObfuscator
-	OnConnected func(tunnel.DataTunnel)
+	sampleTrack     *webrtc.TrackLocalStaticSample
+	tun             *rtc.VP8DataTunnel
+	tunnelMutex     sync.Mutex
+	tunnelDelivered bool
+	reliableTunnel  *rtc.MultiTrackKCPTunnel
+	obf             *tunnel.TunnelObfuscator
+	OnConnected     func(tunnel.DataTunnel)
 
 	screenDC       *webrtc.DataChannel
 	producerScreen *webrtc.DataChannel
@@ -66,13 +74,17 @@ type TunnelRelay struct {
 }
 
 func NewTunnelRelay(dialer N.Dialer, logger logger.ContextLogger) *TunnelRelay {
-	return &TunnelRelay{mode: "unknown", dialer: dialer, logger: logger}
+	return &TunnelRelay{mode: "unknown", dialer: dialer, logger: logger, maximumBufferedAmount: common.MaximumDataChannelBufferedAmount}
 }
 
 func (u *TunnelRelay) SetObfuscator(o *tunnel.TunnelObfuscator) { u.obf = o }
 
 func (u *TunnelRelay) Init(iceServers []webrtc.ICEServer) error {
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+	api, err := headlessapi.WebRTCAPI(headlessapi.Options{Dialer: u.dialer, DNSRouter: u.dnsRouter})
+	if err != nil {
+		return err
+	}
+	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
 	if err != nil {
 		return err
 	}
@@ -87,6 +99,7 @@ func (u *TunnelRelay) Init(iceServers []webrtc.ICEServer) error {
 		u.logger.Warn(fmt.Sprintf("[relay] could not create tunnel DC: %v", err))
 	} else {
 		u.dc = dc
+		u.flowGate = rtc.NewDCFlowGate(dc, u.maximumBufferedAmount)
 		dc.OnOpen(func() {
 			u.logger.Debug(fmt.Sprintf("[relay] tunnel DC open (readyState=%v)", dc.ReadyState()))
 		})
@@ -156,20 +169,7 @@ func (u *TunnelRelay) Init(iceServers []webrtc.ICEServer) error {
 			u.logger.Info("[relay] === MODE: VIDEO ===")
 			u.tun = rtc.NewVP8DataTunnel(u.sampleTrack, u.obf, u.logger)
 			u.tun.Start(0, 0)
-			var downlink tunnel.DataTunnel = u.tun
-			if u.screenDC != nil {
-				writer := rtc.NewScreenWriter(u.obf, "screen-down", u.logger)
-				dc := u.screenDC
-				writer.SetSend(dc.Send)
-				u.sym = rtc.NewSymmetricScreenTunnel(u.tun, writer, u.obf, func() bool {
-					return dc.ReadyState() == webrtc.DataChannelStateOpen
-				}, u.logger)
-				downlink = u.sym
-				u.logger.Info("[relay] === MODE: VIDEO (with screenshare) ===")
-			}
-			if u.OnConnected != nil {
-				u.OnConnected(downlink)
-			}
+			u.tun.SetOnData(u.activate)
 		})
 		go u.readTrack(track)
 	})
@@ -226,6 +226,12 @@ func (u *TunnelRelay) OnConnectionStateChange(fn func(webrtc.PeerConnectionState
 
 func (u *TunnelRelay) Close() {
 	u.closeAllConns()
+	u.tunnelMutex.Lock()
+	defer u.tunnelMutex.Unlock()
+	if u.reliableTunnel != nil {
+		u.reliableTunnel.StopLayer()
+		u.reliableTunnel = nil
+	}
 	if u.sym != nil {
 		u.sym.Stop()
 		u.sym = nil
@@ -248,6 +254,37 @@ func (u *TunnelRelay) Close() {
 	u.remoteSet = false
 	u.pending = nil
 	u.sampleTrack = nil
+}
+
+func (u *TunnelRelay) activate(payload []byte) {
+	u.tunnelMutex.Lock()
+	defer u.tunnelMutex.Unlock()
+	if u.tunnelDelivered || u.OnConnected == nil || u.tun == nil {
+		return
+	}
+	u.tunnelDelivered = true
+	if !tunnel.LooksLikeRelayFrame(payload) {
+		u.reliableTunnel = rtc.NewMultiTrackKCPTunnel(rtc.NewMultiTrackTunnel([]*rtc.VP8DataTunnel{u.tun}), u.logger)
+		u.logger.Debug("vk-relay: per-track kcp reliability active over video tunnel")
+		u.OnConnected(u.reliableTunnel)
+		u.reliableTunnel.InjectSegment(payload)
+		return
+	}
+	var downlink tunnel.DataTunnel = u.tun
+	if u.screenDC != nil {
+		writer := rtc.NewScreenWriter(u.obf, "screen-down", u.logger)
+		channel := u.screenDC
+		writer.SetSend(channel.Send)
+		u.sym = rtc.NewSymmetricScreenTunnel(u.tun, writer, u.obf, func() bool {
+			return channel.ReadyState() == webrtc.DataChannelStateOpen
+		}, u.logger)
+		downlink = u.sym
+		u.logger.Debug("vk-relay: video with screenshare")
+	}
+	u.OnConnected(downlink)
+	if callback := u.tun.OnData; callback != nil {
+		callback(payload)
+	}
 }
 
 func (u *TunnelRelay) handleDCMessage(data []byte) {
@@ -291,15 +328,19 @@ func (u *TunnelRelay) handleDCMessage(data []byte) {
 	}
 }
 
-func (u *TunnelRelay) sendDCFrame(connID uint32, mt byte, payload []byte) {
+func (u *TunnelRelay) sendDCFrame(connectionID uint32, messageType byte, payload []byte) {
+	if messageType == tunnel.MsgData && u.flowGate != nil {
+		u.flowGate.Acquire()
+		defer u.flowGate.Release()
+	}
 	u.dcMu.Lock()
 	defer u.dcMu.Unlock()
 	if u.dc == nil {
 		return
 	}
 	buf := make([]byte, 5+len(payload))
-	binary.BigEndian.PutUint32(buf[0:4], connID)
-	buf[4] = mt
+	binary.BigEndian.PutUint32(buf[0:4], connectionID)
+	buf[4] = messageType
 	copy(buf[5:], payload)
 	wire := buf
 	if u.obf != nil {

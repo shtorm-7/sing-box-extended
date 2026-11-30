@@ -191,12 +191,13 @@ func (c *Call) Start() error {
 	pionAPI, err := headlessapi.WebRTCAPI(headlessapi.Options{
 		Profile:   headless.ChromeWindows,
 		Configure: c.cfg.ConfigureSettingEngine,
+		Dialer:    c.cfg.Dialer,
+		DNSRouter: c.cfg.DNSRouter,
 	})
 	if err != nil {
 		return fmt.Errorf("build webrtc api: %w", err)
 	}
-	iceServers := ResolveICEServerHosts(youJoined.IceServers, c.cfg.DNSRouter, c.cfg.Dialer, c.cfg.Logger)
-	peer, err := BuildPionPeer(pionAPI, iceServers)
+	peer, err := BuildPionPeer(pionAPI, youJoined.IceServers)
 	if err != nil {
 		return fmt.Errorf("BuildPionPeer: %w", err)
 	}

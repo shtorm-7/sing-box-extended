@@ -52,6 +52,7 @@ func ParseCookieHeader(header string) CallCookieList {
 }
 
 type CallCommonOptions struct {
+	CredentialsPath   string `json:"credentials_path,omitempty"`
 	Platform          string `json:"platform,omitempty"`
 	Mode              string `json:"mode,omitempty"`
 	ReadBuffer        int    `json:"read_buffer,omitempty"`

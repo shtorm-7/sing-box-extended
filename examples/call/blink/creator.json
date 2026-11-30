@@ -1,0 +1,31 @@
+{
+  "log": {
+    "level": "info"
+  },
+  "dns": {
+    "servers": [
+      { "type": "local", "tag": "default" }
+    ]
+  },
+  "inbounds": [
+    {
+      "type": "call",
+      "tag": "call-in",
+      "platform": "blink",
+      "credentials_path": "blink-creator-credentials.json",
+      // Supported modes are "dc", "video", and "video+kcp". Omit mode for auto-detection.
+      "mode": "video+kcp",
+      // "max_buffered_amount": 1048576,
+      "read_buffer": 32768,
+      "join_link": ""
+    }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "final": "direct",
+    "default_domain_resolver": "default",
+    "auto_detect_interface": true
+  }
+}

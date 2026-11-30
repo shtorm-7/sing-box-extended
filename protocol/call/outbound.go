@@ -31,6 +31,7 @@ type Outbound struct {
 	options      option.CallOutboundOptions
 	dialer       N.Dialer
 	bridge       *call.Bridge
+	startupError error
 	startHandler func()
 	await        chan struct{}
 }
@@ -42,7 +43,12 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if options.Platform == "" {
 		return nil, E.New("missing platform")
 	}
-	outboundDialer, err := dialer.New(ctx, options.DialerOptions, true)
+	outboundDialer, err := dialer.NewWithOptions(dialer.Options{
+		Context:          ctx,
+		Options:          options.DialerOptions,
+		RemoteIsDomain:   true,
+		ResolverOnDetour: true,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -58,17 +64,20 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	ob.startHandler = func() {
 		defer close(ob.await)
 		bridge, err := call.Connect(ctx, call.Config{
-			Platform:     options.Platform,
-			Mode:         options.Mode,
-			JoinLink:     options.JoinLink,
-			CookieString: options.Cookies.Header(),
-			ReadBuffer:   options.ReadBuffer,
-			Role:         call.RoleJoiner,
-			Dialer:       outboundDialer,
-			DNSRouter:    dnsRouter,
-			Logger:       logger,
+			Platform:          options.Platform,
+			Mode:              options.Mode,
+			JoinLink:          options.JoinLink,
+			CookieString:      options.Cookies.Header(),
+			CredentialsPath:   options.CredentialsPath,
+			ReadBuffer:        options.ReadBuffer,
+			MaxBufferedAmount: options.MaxBufferedAmount,
+			Role:              call.RoleJoiner,
+			Dialer:            outboundDialer,
+			DNSRouter:         dnsRouter,
+			Logger:            logger,
 		})
 		if err != nil {
+			ob.startupError = err
 			logger.ErrorContext(ctx, err)
 			return
 		}
@@ -125,6 +134,9 @@ func (o *Outbound) awaitBridge(ctx context.Context) error {
 	case <-o.await:
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if o.startupError != nil {
+		return o.startupError
 	}
 	if o.bridge == nil {
 		return E.New("call: tunnel not initialized")

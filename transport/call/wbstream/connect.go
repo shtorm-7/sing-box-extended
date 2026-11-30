@@ -14,20 +14,14 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-func ConnectCreator(ctx context.Context, cookieStr, roomID, mode string, readBuf int, dialer N.Dialer, logger logger.ContextLogger) (*tunnel.RelayBridge, string, error) {
-	deviceID := common.CookieValue(cookieStr, "__wb_device_id")
-	if deviceID == "" {
-		return nil, "", fmt.Errorf("wbstream: cookies missing __wb_device_id")
+func ConnectCreator(ctx context.Context, cookieString, roomID, mode string, readBuf int, dialer N.Dialer, dnsRouter adapter.DNSRouter, logger logger.ContextLogger, maximumBufferedAmounts ...uint64) (*tunnel.RelayBridge, string, error) {
+	bearer := common.CookieValue(cookieString, AccessTokenEntry)
+	if bearer == "" {
+		return nil, "", fmt.Errorf("wbstream: cookies missing %s, log into WB Stream and export the cookies again", AccessTokenEntry)
 	}
-	cookieHeader := common.FilterCookies(cookieStr, WBStreamCookieAllowlist)
 	httpClient := common.HttpClient(dialer)
-	bearer, rotated, err := RefreshAccessToken(httpClient, cookieHeader, deviceID)
-	if err != nil {
-		return nil, "", fmt.Errorf("wbstream: slide-v3 refresh: %w", err)
-	}
-	cookieHeader = mergeCookies(cookieHeader, rotated)
 	requestedRoom := ParseRoomID(roomID)
-	resolvedRoomID, roomToken, accessToken, serverURL, err := AuthAsLoggedIn(httpClient, cookieHeader, bearer, requestedRoom, "Creator")
+	resolvedRoomID, roomToken, accessToken, serverURL, err := AuthAsLoggedIn(httpClient, bearer, requestedRoom, "Creator")
 	if err != nil {
 		return nil, "", fmt.Errorf("wbstream: auth: %w", err)
 	}
@@ -42,20 +36,26 @@ func ConnectCreator(ctx context.Context, cookieStr, roomID, mode string, readBuf
 		return nil, "", fmt.Errorf("wbstream: obfuscator init: %w", err)
 	}
 
+	maximumBufferedAmount := common.MaximumDataChannelBufferedAmount
+	if len(maximumBufferedAmounts) > 0 && maximumBufferedAmounts[0] > 0 {
+		maximumBufferedAmount = maximumBufferedAmounts[0]
+	}
 	var relay *tunnel.RelayBridge
 	joinSession := func(token, access, server string) (*Session, <-chan tunnel.DataTunnel) {
 		tunCh := make(chan tunnel.DataTunnel, 1)
 		sess := NewSession(SessionConfig{
-			RoomToken:   token,
-			ServerURL:   server,
-			DisplayName: "Creator",
-			TunnelMode:  mode,
-			Obfuscator:  obf,
-			Logger:      logger,
-			Dialer:      dialer,
-			RoomID:      resolvedRoomID,
-			AccessToken: access,
-			ReadBuf:     readBuf,
+			RoomToken:             token,
+			ServerURL:             server,
+			DisplayName:           "Creator",
+			TunnelMode:            mode,
+			Obfuscator:            obf,
+			Logger:                logger,
+			Dialer:                dialer,
+			DNSRouter:             dnsRouter,
+			RoomID:                resolvedRoomID,
+			AccessToken:           access,
+			ReadBuf:               readBuf,
+			MaximumBufferedAmount: maximumBufferedAmount,
 		})
 		sess.OnConnected = func(tun tunnel.DataTunnel) {
 			select {
@@ -87,11 +87,11 @@ func ConnectCreator(ctx context.Context, cookieStr, roomID, mode string, readBuf
 	}
 
 	relay = tunnel.NewRelayBridge(firstTun, "creator", bridgeReadBufFor(firstTun, readBuf), dialer, logger)
-	go creatorReconnectLoop(ctx, relay, sess, joinSession, httpClient, cookieHeader, bearer, deviceID, resolvedRoomID, readBuf, logger)
+	go creatorReconnectLoop(ctx, relay, sess, joinSession, httpClient, bearer, resolvedRoomID, readBuf, logger)
 	return relay, APIBase + "/room/" + resolvedRoomID, nil
 }
 
-func ConnectJoiner(ctx context.Context, roomID, displayName, mode string, readBuf int, dialer N.Dialer, dnsRouter adapter.DNSRouter, logger logger.ContextLogger) (*tunnel.RelayBridge, error) {
+func ConnectJoiner(ctx context.Context, roomID, displayName, mode string, readBuf int, dialer N.Dialer, dnsRouter adapter.DNSRouter, logger logger.ContextLogger, maximumBufferedAmounts ...uint64) (*tunnel.RelayBridge, error) {
 	roomID = ParseRoomID(roomID)
 	if displayName == "" {
 		displayName = "Joiner"
@@ -103,6 +103,9 @@ func ConnectJoiner(ctx context.Context, roomID, displayName, mode string, readBu
 		readBuf = 32768
 	}
 	joiner := NewWBStreamJoiner(logger, dialer, dnsRouter, nil)
+	if len(maximumBufferedAmounts) > 0 {
+		joiner.maximumBufferedAmount = maximumBufferedAmounts[0]
+	}
 	tunCh := make(chan tunnel.DataTunnel, 1)
 	joiner.OnConnected = func(tun tunnel.DataTunnel) {
 		select {
@@ -130,7 +133,7 @@ func creatorReconnectLoop(
 	sess *Session,
 	joinSession func(token, access, server string) (*Session, <-chan tunnel.DataTunnel),
 	httpClient *http.Client,
-	cookieHeader, bearer, deviceID, roomID string,
+	bearer, roomID string,
 	readBuf int,
 	logger logger.ContextLogger,
 ) {
@@ -157,21 +160,15 @@ func creatorReconnectLoop(
 			if relay.IsClosed() {
 				return
 			}
-			_, roomToken, accessToken, serverURL, err := AuthAsLoggedIn(httpClient, cookieHeader, bearer, roomID, "Creator")
+			_, roomToken, accessToken, serverURL, err := AuthAsLoggedIn(httpClient, bearer, roomID, "Creator")
 			if err != nil {
-				logger.Warn(fmt.Sprintf("wbstream: rejoin auth failed: %v, refreshing bearer", err))
-				var rotated map[string]string
-				bearer, rotated, err = RefreshAccessToken(httpClient, cookieHeader, deviceID)
-				if err != nil {
-					logger.Warn(fmt.Sprintf("wbstream: rejoin token refresh failed: %v, retrying", err))
-					continue
+				logger.Warn(fmt.Sprintf("wbstream: rejoin auth failed: %v, retrying in 5s", err))
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(5 * time.Second):
 				}
-				cookieHeader = mergeCookies(cookieHeader, rotated)
-				_, roomToken, accessToken, serverURL, err = AuthAsLoggedIn(httpClient, cookieHeader, bearer, roomID, "Creator")
-				if err != nil {
-					logger.Warn(fmt.Sprintf("wbstream: rejoin auth failed: %v, retrying", err))
-					continue
-				}
+				continue
 			}
 			newSess, tunCh := joinSession(roomToken, accessToken, serverURL)
 			if err := newSess.Start(); err != nil {

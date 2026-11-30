@@ -3,10 +3,7 @@ package dion
 import (
 	"fmt"
 
-	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/common"
-	"github.com/sagernet/sing/common/logger"
-	N "github.com/sagernet/sing/common/network"
 
 	"github.com/kulikov0/headless-client/webrtc"
 )
@@ -59,23 +56,11 @@ type PionPeer struct {
 	DatachannelDescs []DataChannelDesc
 }
 
-func ResolveICEServerHosts(entries []ICEServerEntry, dnsRouter adapter.DNSRouter, d N.Dialer, logger logger.ContextLogger) []ICEServerEntry {
-	out := make([]ICEServerEntry, 0, len(entries))
-	for _, entry := range entries {
-		out = append(out, ICEServerEntry{
-			URLs:       common.ResolveICEHosts(entry.URLs, dnsRouter, d, logger, "[dion]"),
-			Username:   entry.Username,
-			Credential: entry.Credential,
-		})
-	}
-	return out
-}
-
 func IceServerEntriesToWebRTC(entries []ICEServerEntry) []webrtc.ICEServer {
 	out := make([]webrtc.ICEServer, 0, len(entries))
 	for _, entry := range entries {
 		out = append(out, webrtc.ICEServer{
-			URLs:       entry.URLs,
+			URLs:       common.NormalizeICEURLs(entry.URLs),
 			Username:   entry.Username,
 			Credential: entry.Credential,
 		})

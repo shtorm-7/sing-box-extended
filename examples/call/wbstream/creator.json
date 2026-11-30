@@ -12,15 +12,12 @@
       "type": "call",
       "tag": "call-in",
       "platform": "wbstream",
-      // dc = fast data channel, video = slow VP8-smuggled (default)
+      // Supported modes are "dc" (default) and "video".
       "mode": "dc",
       "read_buffer": 32768,
+      "max_buffered_amount": 1048576,
       "cookies": [
-        { "name": "__wb_device_id", "value": "" },
-        { "name": "wbx-refresh", "value": "" },
-        { "name": "x_wbaas_token", "value": "" },
-        { "name": "_wbauid", "value": "" },
-        { "name": "wbx-validation-key", "value": "" }
+        { "name": "wb_access_token", "value": "" }
       ],
       // empty = create new call
       "join_link": ""

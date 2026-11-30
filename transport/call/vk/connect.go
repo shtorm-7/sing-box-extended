@@ -14,7 +14,7 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-func ConnectCreator(ctx context.Context, cookieStr, joinLink string, readBuf int, dialer N.Dialer, dnsRouter adapter.DNSRouter, logger logger.ContextLogger) (*tunnel.RelayBridge, string, error) {
+func ConnectCreator(ctx context.Context, cookieStr, joinLink string, readBuf int, dialer N.Dialer, dnsRouter adapter.DNSRouter, logger logger.ContextLogger, maximumBufferedAmounts ...uint64) (*tunnel.RelayBridge, string, error) {
 	cfg, err := FetchConfig(logger)
 	if err != nil {
 		return nil, "", err
@@ -35,6 +35,10 @@ func ConnectCreator(ctx context.Context, cookieStr, joinLink string, readBuf int
 	if err != nil {
 		return nil, "", fmt.Errorf("vk: obfuscator init: %w", err)
 	}
+	maximumBufferedAmount := common.MaximumDataChannelBufferedAmount
+	if len(maximumBufferedAmounts) > 0 && maximumBufferedAmounts[0] > 0 {
+		maximumBufferedAmount = maximumBufferedAmounts[0]
+	}
 	bridge := &Bridge{
 		dialer:    dialer,
 		dnsRouter: dnsRouter,
@@ -43,11 +47,14 @@ func ConnectCreator(ctx context.Context, cookieStr, joinLink string, readBuf int
 	}
 	bridge.newRelay = func() Relay {
 		ur := NewTunnelRelay(dialer, logger)
+		ur.dnsRouter = dnsRouter
 		ur.readBufSize = readBuf
+		ur.maximumBufferedAmount = maximumBufferedAmount
 		ur.SetObfuscator(obf)
 		ur.OnConnected = func(tun tunnel.DataTunnel) {
 			bridgeReadBuf := common.VP8BufSize
-			if _, ok := tun.(*rtc.DCTunnel); ok {
+			switch tun.(type) {
+			case *rtc.DCTunnel, *rtc.MultiTrackKCPTunnel:
 				bridgeReadBuf = readBuf
 			}
 			rb := tunnel.NewRelayBridge(tun, "creator", bridgeReadBuf, dialer, logger)
@@ -84,7 +91,7 @@ func ConnectCreator(ctx context.Context, cookieStr, joinLink string, readBuf int
 	}
 }
 
-func ConnectJoiner(ctx context.Context, joinLink, displayName string, readBuf int, dialer N.Dialer, dnsRouter adapter.DNSRouter, logger logger.ContextLogger) (*tunnel.RelayBridge, error) {
+func ConnectJoiner(ctx context.Context, joinLink, displayName string, readBuf int, dialer N.Dialer, dnsRouter adapter.DNSRouter, logger logger.ContextLogger, reliable ...bool) (*tunnel.RelayBridge, error) {
 	if displayName == "" {
 		displayName = "Joiner"
 	}
@@ -100,6 +107,7 @@ func ConnectJoiner(ctx context.Context, joinLink, displayName string, readBuf in
 		return nil, fmt.Errorf("vk: decode auth params: %w", err)
 	}
 	params.TunnelMode = "video"
+	params.Reliable = len(reliable) > 0 && reliable[0]
 	paramsJSON, err := json.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("vk: encode auth params: %w", err)
@@ -112,20 +120,48 @@ func ConnectJoiner(ctx context.Context, joinLink, displayName string, readBuf in
 		dialer,
 		dnsRouter,
 	)
-	tunCh := make(chan tunnel.DataTunnel, 1)
-	joiner.OnConnected = func(tun tunnel.DataTunnel) {
+	tunnelReady := make(chan tunnel.DataTunnel, 1)
+	joiner.OnConnected = func(dataTunnel tunnel.DataTunnel) {
 		select {
-		case tunCh <- tun:
+		case tunnelReady <- dataTunnel:
 		default:
 		}
 	}
-	go joiner.RunWithParams(string(paramsJSON))
+	joinerDone := make(chan error, 1)
+	go func() {
+		err := joiner.RunWithParams(string(paramsJSON))
+		joiner.Close()
+		joinerDone <- err
+	}()
 	select {
-	case tun := <-tunCh:
-		rb := tunnel.NewRelayBridge(tun, "joiner", readBuf, dialer, logger)
-		rb.SetOnConfigAck(joiner.MarkConfigAcked)
-		rb.MarkReady()
-		return rb, nil
+	case dataTunnel := <-tunnelReady:
+		bridge := tunnel.NewRelayBridge(dataTunnel, "joiner", readBuf, dialer, logger)
+		bridge.SetOnConfigAck(joiner.MarkConfigAcked)
+		bridge.MarkReady()
+		go func() {
+			for {
+				select {
+				case dataTunnel := <-tunnelReady:
+					bridge.SwapTunnel(dataTunnel)
+				case err := <-joinerDone:
+					if err != nil {
+						logger.Warn("vk-joiner: ", err)
+					}
+					bridge.Close()
+					return
+				case <-ctx.Done():
+					joiner.Close()
+					bridge.Close()
+					return
+				}
+			}
+		}()
+		return bridge, nil
+	case err := <-joinerDone:
+		if err == nil {
+			err = fmt.Errorf("vk: joiner stopped before connecting")
+		}
+		return nil, err
 	case <-ctx.Done():
 		joiner.Close()
 		return nil, ctx.Err()

@@ -1,10 +1,8 @@
 package bitrix
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,10 +10,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing/common/logger"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
 	headless "github.com/kulikov0/headless-client"
@@ -33,16 +31,18 @@ type BitrixJoiner struct {
 	OnRemoteCandidate func(target int, candidateOrSDP string)
 	PCConfig          common.PeerConnectionConfigurer
 	Dialer            N.Dialer
+	dnsRouter         adapter.DNSRouter
 
-	joinLink    string
-	displayName string
-	portal      string
-	alias       string
-	tunnelMode  string
-	vp8FPS      int
-	vp8Batch    int
-	reliable    bool
-	dualTrack   bool
+	joinLink              string
+	displayName           string
+	portal                string
+	alias                 string
+	tunnelMode            string
+	vp8FPS                int
+	vp8Batch              int
+	reliable              bool
+	dualTrack             bool
+	maximumBufferedAmount uint64
 
 	sessMu sync.Mutex
 	sig    *Signal
@@ -179,7 +179,8 @@ func (j *BitrixJoiner) runOnce() error {
 		UserAgent:              userAgent,
 		Logger:                 j.logger,
 		ConfigureSettingEngine: configureSettingEngine,
-		NetDialContext:         j.makeDialContext(),
+		Dialer:                 j.Dialer,
+		DNSRouter:              j.dnsRouter,
 		OnConnected: func() {
 			once.Do(func() { close(connected) })
 		},
@@ -190,14 +191,15 @@ func (j *BitrixJoiner) runOnce() error {
 	}
 
 	ms, err := NewMediaSession(MediaParams{
-		Signal:    sig,
-		Alias:     j.alias,
-		Mode:      j.tunnelMode,
-		FPS:       j.vp8FPS,
-		Batch:     j.vp8Batch,
-		Reliable:  j.reliable,
-		DualTrack: j.dualTrack,
-		Logger:    j.logger,
+		Signal:                sig,
+		Alias:                 j.alias,
+		Mode:                  j.tunnelMode,
+		FPS:                   j.vp8FPS,
+		Batch:                 j.vp8Batch,
+		Reliable:              j.reliable,
+		DualTrack:             j.dualTrack,
+		MaximumBufferedAmount: j.maximumBufferedAmount,
+		Logger:                j.logger,
 	})
 	if err != nil {
 		sig.Close()
@@ -244,18 +246,9 @@ func (j *BitrixJoiner) runOnce() error {
 	return nil
 }
 
-func (j *BitrixJoiner) makeDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
-	if j.Dialer == nil {
-		return nil
-	}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return j.Dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-	}
-}
-
 func (j *BitrixJoiner) makeTransport() http.RoundTripper {
 	return headless.ChromeWindows.Transport(headless.TLSOptions{
-		DialContext: j.makeDialContext(),
+		DialContext: common.DialContext(j.Dialer),
 	})
 }
 
@@ -277,7 +270,7 @@ func (j *BitrixJoiner) startKickWatch(c *Client, sig *Signal, userAgent string) 
 		j.logger.Debug(fmt.Sprintf("bitrix-joiner: pull config failed, kick-detect disabled: %s", common.MaskError(err)))
 		return
 	}
-	pull := NewPullClient(pc, userAgent, j.portal, j.logger)
+	pull := NewPullClient(pc, userAgent, j.portal, j.Dialer, j.logger)
 	pull.SetOnUserLeave(func(uid string) {
 		if uid != selfID {
 			return

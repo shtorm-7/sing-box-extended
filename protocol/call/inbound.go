@@ -38,7 +38,12 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 	if options.Platform == "" {
 		return nil, E.New("missing platform")
 	}
-	outboundDialer, err := dialer.New(ctx, options.DialerOptions, true)
+	outboundDialer, err := dialer.NewWithOptions(dialer.Options{
+		Context:          ctx,
+		Options:          options.DialerOptions,
+		RemoteIsDomain:   true,
+		ResolverOnDetour: true,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -68,30 +73,38 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 
 func (h *Inbound) run() {
 	dnsRouter := service.FromContext[adapter.DNSRouter](h.ctx)
+	initializeBridge := func(bridge *call.Bridge) {
+		bridge.SetAcceptHandler(func(conn net.Conn, destination string) {
+			h.handleConnection(conn, M.ParseSocksaddr(destination))
+		})
+		bridge.SetUDPAcceptHandler(func(conn net.Conn, destination string) {
+			h.handlePacketConnection(bufio.NewUnbindPacketConnWithAddr(conn, M.ParseSocksaddr(destination)), M.ParseSocksaddr(destination))
+		})
+	}
 	bridge, err := call.Connect(h.ctx, call.Config{
-		Platform:     h.options.Platform,
-		Mode:         h.options.Mode,
-		JoinLink:     h.options.JoinLink,
-		CookieString: h.options.Cookies.Header(),
-		Email:        h.options.Email,
-		Password:     h.options.Password,
-		ReadBuffer:   h.options.ReadBuffer,
-		Role:         call.RoleCreator,
-		Dialer:       h.dialer,
-		DNSRouter:    dnsRouter,
-		Logger:       h.logger,
+		Platform:          h.options.Platform,
+		Mode:              h.options.Mode,
+		JoinLink:          h.options.JoinLink,
+		CookieString:      h.options.Cookies.Header(),
+		CredentialsPath:   h.options.CredentialsPath,
+		Email:             h.options.Email,
+		Password:          h.options.Password,
+		ReadBuffer:        h.options.ReadBuffer,
+		MaxBufferedAmount: h.options.MaxBufferedAmount,
+		Role:              call.RoleCreator,
+		Dialer:            h.dialer,
+		DNSRouter:         dnsRouter,
+		Logger:            h.logger,
+		InitializeBridge:  initializeBridge,
 	})
 	if err != nil {
 		h.logger.ErrorContext(h.ctx, err)
 		return
 	}
 	h.bridge = bridge
-	bridge.SetAcceptHandler(func(conn net.Conn, destination string) {
-		h.handleConnection(conn, M.ParseSocksaddr(destination))
-	})
-	bridge.SetUDPAcceptHandler(func(conn net.Conn, destination string) {
-		h.handlePacketConnection(bufio.NewUnbindPacketConnWithAddr(conn, M.ParseSocksaddr(destination)), M.ParseSocksaddr(destination))
-	})
+	if h.options.Platform != "blink" {
+		initializeBridge(bridge)
+	}
 }
 
 func (h *Inbound) handleConnection(conn net.Conn, destination M.Socksaddr) {

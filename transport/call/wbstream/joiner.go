@@ -1,10 +1,8 @@
 package wbstream
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -14,10 +12,8 @@ import (
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing/common/logger"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
-	headless "github.com/kulikov0/headless-client"
 	"github.com/kulikov0/headless-client/webrtc"
 )
 
@@ -27,11 +23,12 @@ const (
 )
 
 type WBStreamJoiner struct {
-	logger      logger.ContextLogger
-	OnConnected func(tunnel.DataTunnel)
-	dialer      N.Dialer
-	dnsRouter   adapter.DNSRouter
-	PCConfig    common.PeerConnectionConfigurer
+	logger                logger.ContextLogger
+	OnConnected           func(tunnel.DataTunnel)
+	dialer                N.Dialer
+	dnsRouter             adapter.DNSRouter
+	maximumBufferedAmount uint64
+	PCConfig              common.PeerConnectionConfigurer
 
 	mu       sync.Mutex
 	session  *Session
@@ -72,7 +69,8 @@ func (j *WBStreamJoiner) RunWithParams(jsonParams string) {
 		params.DisplayName = "Joiner"
 	}
 	reliable := params.Reliable != nil && *params.Reliable
-	httpClient := j.makeHTTPClient()
+	httpClient := common.HttpClient(j.dialer)
+	httpClient.Timeout = 60 * time.Second
 	j.logger.Info(fmt.Sprintf("wbstream-joiner: room=%s name=%s vp8Fps=%d vp8Batch=%d dualTrack=%v", params.RoomID, params.DisplayName, params.VP8FPS, params.VP8Batch, params.DualTrack))
 	obf, err := tunnel.NewTunnelObfuscator(tunnel.DeriveSecretFromJoinLink(params.RoomID))
 	if err != nil {
@@ -146,6 +144,7 @@ func (j *WBStreamJoiner) runOnce(httpClient *http.Client, roomID, displayName, t
 		Logger:                 j.logger,
 		ConfigureSettingEngine: configureSettingEngine,
 		Dialer:                 j.dialer,
+		MaximumBufferedAmount:  j.maximumBufferedAmount,
 		DNSRouter:              j.dnsRouter,
 		VP8FPS:                 vp8FPS,
 		VP8Batch:               vp8Batch,
@@ -203,17 +202,4 @@ func (j *WBStreamJoiner) isClosed() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.closed
-}
-
-func (j *WBStreamJoiner) makeDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return j.dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-	}
-}
-
-func (j *WBStreamJoiner) makeHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout:   60 * time.Second,
-		Transport: headless.ChromeWindows.Transport(headless.TLSOptions{DialContext: j.makeDialContext()}),
-	}
 }

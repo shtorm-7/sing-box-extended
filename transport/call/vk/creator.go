@@ -1,17 +1,13 @@
 package vk
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing-box/transport/call/wtsignal"
@@ -172,16 +168,7 @@ func (b *Bridge) handleVKMessage(raw []byte) {
 }
 
 func (b *Bridge) connectVKWs(wtURL string) error {
-	parsed, err := url.Parse(wtURL)
-	if err != nil {
-		return err
-	}
-	host := parsed.Hostname()
-	resolvedIP, err := b.resolveHost(host)
-	if err != nil {
-		return fmt.Errorf("resolve %s: %w", host, err)
-	}
-	sfu, err := wtsignal.Dial(wtURL, host, resolvedIP, vkOrigin)
+	sfu, err := wtsignal.Dial(wtURL, vkOrigin, b.dialer, b.dnsRouter)
 	if err != nil {
 		return err
 	}
@@ -190,24 +177,6 @@ func (b *Bridge) connectVKWs(wtURL string) error {
 	b.vkSeq = 0
 	b.mu.Unlock()
 	return nil
-}
-
-func (b *Bridge) resolveHost(host string) (string, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return host, nil
-	}
-	rd, hasRD := b.dialer.(dialer.ResolveDialer)
-	if b.dnsRouter == nil || !hasRD {
-		return "", fmt.Errorf("no DNS router available to resolve %s", host)
-	}
-	addrs, err := b.dnsRouter.Lookup(context.Background(), host, rd.QueryOptions())
-	if err != nil {
-		return "", err
-	}
-	if len(addrs) == 0 {
-		return "", fmt.Errorf("no addresses for %s", host)
-	}
-	return addrs[0].String(), nil
 }
 
 func (b *Bridge) initRelay() {
@@ -298,7 +267,7 @@ func (b *Bridge) Run(callInfo *CallInfo, cookieStr string, cfg VKConfig) {
 func buildWebRTCICEServers(specs []ICEServerSpec) []webrtc.ICEServer {
 	out := make([]webrtc.ICEServer, len(specs))
 	for i, s := range specs {
-		out[i] = webrtc.ICEServer{URLs: s.URLs, Username: s.Username, Credential: s.Credential}
+		out[i] = webrtc.ICEServer{URLs: common.NormalizeICEURLs(s.URLs), Username: s.Username, Credential: s.Credential}
 	}
 	return out
 }

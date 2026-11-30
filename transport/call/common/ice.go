@@ -4,15 +4,44 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/dialer"
-	"github.com/sagernet/sing/common/logger"
 	N "github.com/sagernet/sing/common/network"
 )
 
-func FixICEURL(iceURL string) string {
+func NormalizeICEURLs(urls []string) []string {
+	normalized := make([]string, len(urls))
+	for i, url := range urls {
+		normalized[i] = fixICEURL(url)
+	}
+	return normalized
+}
+
+func ResolveHost(ctx context.Context, dnsRouter adapter.DNSRouter, outboundDialer N.Dialer, host string) ([]netip.Addr, error) {
+	if address, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{address}, nil
+	}
+	if dnsRouter == nil {
+		return nil, fmt.Errorf("call: missing sing-box DNS router for %s", host)
+	}
+	var queryOptions adapter.DNSQueryOptions
+	if resolveDialer, loaded := outboundDialer.(dialer.ResolveDialer); loaded {
+		queryOptions = resolveDialer.QueryOptions()
+	}
+	addresses, err := dnsRouter.Lookup(ctx, host, queryOptions)
+	if err != nil {
+		return nil, err
+	}
+	if len(addresses) == 0 {
+		return nil, fmt.Errorf("call: no addresses for %s", host)
+	}
+	return addresses, nil
+}
+
+func fixICEURL(iceURL string) string {
 	before, after, ok := strings.Cut(iceURL, ":")
 	if !ok {
 		return iceURL
@@ -29,9 +58,9 @@ func FixICEURL(iceURL string) string {
 		return iceURL
 	}
 	params := ""
-	if qm := strings.Index(rest, "?"); qm >= 0 {
-		params = rest[qm:]
-		rest = rest[:qm]
+	if queryIndex := strings.Index(rest, "?"); queryIndex >= 0 {
+		params = rest[queryIndex:]
+		rest = rest[:queryIndex]
 	}
 	lastColon := strings.LastIndex(rest, ":")
 	if lastColon > 0 {
@@ -45,52 +74,4 @@ func FixICEURL(iceURL string) string {
 		return scheme + ":[" + rest + "]" + params
 	}
 	return iceURL
-}
-
-func ExtractICEHost(iceURL string) string {
-	_, after, ok := strings.Cut(iceURL, ":")
-	if !ok {
-		return ""
-	}
-	rest := after
-	params := strings.Index(rest, "?")
-	if params >= 0 {
-		rest = rest[:params]
-	}
-	host, _, err := net.SplitHostPort(rest)
-	if err != nil {
-		return rest
-	}
-	return host
-}
-
-func ResolveICEHosts(urls []string, dnsRouter adapter.DNSRouter, d N.Dialer, logger logger.ContextLogger, logPrefix string) []string {
-	out := make([]string, len(urls))
-	copy(out, urls)
-	if dnsRouter == nil {
-		return out
-	}
-	resolved := make(map[string]string)
-	for i, iceURL := range out {
-		fixed := FixICEURL(iceURL)
-		host := ExtractICEHost(fixed)
-		if host == "" || net.ParseIP(host) != nil {
-			out[i] = fixed
-			continue
-		}
-		ip, ok := resolved[host]
-		if !ok {
-			addrs, err := dnsRouter.Lookup(context.Background(), host, d.(dialer.ResolveDialer).QueryOptions())
-			if err != nil {
-				logger.Warn(fmt.Sprintf("%s: resolve ICE host %s failed: %s", logPrefix, MaskAddr(host), MaskError(err)))
-				out[i] = fixed
-				continue
-			}
-			ip = addrs[0].String()
-			resolved[host] = ip
-			logger.Debug(fmt.Sprintf("%s: resolved ICE host %s -> %s", logPrefix, host, ip))
-		}
-		out[i] = strings.Replace(fixed, host, ip, 1)
-	}
-	return out
 }

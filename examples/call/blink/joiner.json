@@ -1,0 +1,35 @@
+{
+  "log": {
+    "level": "info"
+  },
+  "dns": {
+    "servers": [
+      { "type": "local", "tag": "default" }
+    ]
+  },
+  "inbounds": [
+    {
+      "type": "socks",
+      "listen": "127.0.0.1",
+      "listen_port": 1080
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "call",
+      "tag": "call-out",
+      "platform": "blink",
+      "credentials_path": "blink-joiner-credentials.json",
+      // Supported modes are "dc", "video" (default), and "video+kcp".
+      "mode": "video+kcp",
+      // "max_buffered_amount": 1048576,
+      "read_buffer": 32768,
+      "join_link": "blink://123456789"
+    }
+  ],
+  "route": {
+    "final": "call-out",
+    "default_domain_resolver": "default",
+    "auto_detect_interface": true
+  }
+}

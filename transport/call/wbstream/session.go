@@ -1,9 +1,7 @@
 package wbstream
 
 import (
-	"context"
 	"fmt"
-	"net"
 	"sync"
 	"time"
 
@@ -13,7 +11,6 @@ import (
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing-box/transport/call/tunnel/rtc"
 	"github.com/sagernet/sing/common/logger"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
 	headless "github.com/kulikov0/headless-client"
@@ -50,6 +47,7 @@ type SessionConfig struct {
 	RoomID                 string
 	AccessToken            string
 	ReadBuf                int
+	MaximumBufferedAmount  uint64
 	ScreenShare            bool
 	IsJoiner               bool
 	Reliable               bool
@@ -111,10 +109,8 @@ func (s *Session) Start() error {
 		Codec:                  livekit.ProtoCodec{},
 		Logger:                 s.cfg.Logger,
 		ConfigureSettingEngine: s.cfg.ConfigureSettingEngine,
-		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return s.cfg.Dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-		},
-		DNSRouter: s.cfg.DNSRouter,
+		DNSRouter:              s.cfg.DNSRouter,
+		Dialer:                 s.cfg.Dialer,
 	})
 	if err != nil {
 		return err
@@ -378,7 +374,11 @@ func (s *Session) maybeStartDCTunnel() {
 	if readBuf == 0 {
 		readBuf = common.DCBufSize
 	}
-	dctun := rtc.NewChunkedDCTunnelFromRaw(readWrapped, writeWrapped, s.cfg.Obfuscator, readBuf, s.cfg.Logger)
+	maximumBufferedAmount := s.cfg.MaximumBufferedAmount
+	if maximumBufferedAmount == 0 {
+		maximumBufferedAmount = common.MaximumDataChannelBufferedAmount
+	}
+	dctun := rtc.NewChunkedDCTunnelFromRaw(readWrapped, writeWrapped, pubDC, s.cfg.Obfuscator, readBuf, maximumBufferedAmount, s.cfg.Logger)
 	s.mu.Lock()
 	s.dctun = dctun
 	s.mu.Unlock()

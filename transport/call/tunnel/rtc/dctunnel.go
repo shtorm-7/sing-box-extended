@@ -33,20 +33,21 @@ type DCTunnel struct {
 	obf      *tunnel.TunnelObfuscator
 	chunked  bool
 	readBuf  int
+	flowGate *DCFlowGate
 
 	recvBufs  sync.Map
 	sendMsgID atomic.Uint32
 }
 
-func NewDCTunnel(dc *webrtc.DataChannel, obf *tunnel.TunnelObfuscator, readBuf int, logger logger.ContextLogger) *DCTunnel {
-	t := &DCTunnel{dc: dc, obf: obf, readBuf: readBuf, logger: logger}
-	raw, err := dc.Detach()
+func NewDCTunnel(channel *webrtc.DataChannel, obfuscator *tunnel.TunnelObfuscator, readBufferSize int, maximumBufferedAmount uint64, logger logger.ContextLogger) *DCTunnel {
+	t := &DCTunnel{dc: channel, obf: obfuscator, readBuf: readBufferSize, flowGate: NewDCFlowGate(channel, maximumBufferedAmount), logger: logger}
+	raw, err := channel.Detach()
 	if err != nil {
 		logger.Warn(fmt.Sprintf("dctunnel: detach failed, using callback mode: %v", err))
-		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		channel.OnMessage(func(msg webrtc.DataChannelMessage) {
 			t.deliverMessage(msg.Data)
 		})
-		dc.OnClose(func() {
+		channel.OnClose(func() {
 			if t.onClose != nil {
 				t.onClose()
 			}
@@ -58,25 +59,25 @@ func NewDCTunnel(dc *webrtc.DataChannel, obf *tunnel.TunnelObfuscator, readBuf i
 	return t
 }
 
-func NewDCTunnelFromRaw(dc *webrtc.DataChannel, raw datachannel.ReadWriteCloser, obf *tunnel.TunnelObfuscator, readBuf int, logger logger.ContextLogger) *DCTunnel {
-	t := &DCTunnel{dc: dc, raw: raw, obf: obf, readBuf: readBuf, logger: logger}
+func NewDCTunnelFromRaw(channel *webrtc.DataChannel, raw datachannel.ReadWriteCloser, obfuscator *tunnel.TunnelObfuscator, readBufferSize int, maximumBufferedAmount uint64, logger logger.ContextLogger) *DCTunnel {
+	t := &DCTunnel{dc: channel, raw: raw, obf: obfuscator, readBuf: readBufferSize, flowGate: NewDCFlowGate(channel, maximumBufferedAmount), logger: logger}
 	go t.readLoop()
 	return t
 }
 
-func NewChunkedDCTunnel(readRaw datachannel.ReadWriteCloser, writeDC *webrtc.DataChannel, obf *tunnel.TunnelObfuscator, readBuf int, logger logger.ContextLogger) *DCTunnel {
-	writeRaw, err := writeDC.Detach()
+func NewChunkedDCTunnel(readRaw datachannel.ReadWriteCloser, writeChannel *webrtc.DataChannel, obfuscator *tunnel.TunnelObfuscator, readBufferSize int, maximumBufferedAmount uint64, logger logger.ContextLogger) *DCTunnel {
+	writeRaw, err := writeChannel.Detach()
 	if err != nil {
 		logger.Error(fmt.Sprintf("dctunnel: write DC detach failed: %v", err))
 		return nil
 	}
-	t := &DCTunnel{raw: readRaw, writeRaw: writeRaw, obf: obf, readBuf: readBuf, logger: logger, chunked: true}
+	t := &DCTunnel{raw: readRaw, writeRaw: writeRaw, obf: obfuscator, readBuf: readBufferSize, flowGate: NewDCFlowGate(writeChannel, maximumBufferedAmount), logger: logger, chunked: true}
 	go t.readLoop()
 	return t
 }
 
-func NewChunkedDCTunnelFromRaw(readRaw, writeRaw datachannel.ReadWriteCloser, obf *tunnel.TunnelObfuscator, readBuf int, logger logger.ContextLogger) *DCTunnel {
-	t := &DCTunnel{raw: readRaw, writeRaw: writeRaw, obf: obf, readBuf: readBuf, logger: logger, chunked: true}
+func NewChunkedDCTunnelFromRaw(readRaw, writeRaw datachannel.ReadWriteCloser, writeChannel *webrtc.DataChannel, obfuscator *tunnel.TunnelObfuscator, readBufferSize int, maximumBufferedAmount uint64, logger logger.ContextLogger) *DCTunnel {
+	t := &DCTunnel{raw: readRaw, writeRaw: writeRaw, obf: obfuscator, readBuf: readBufferSize, flowGate: NewDCFlowGate(writeChannel, maximumBufferedAmount), logger: logger, chunked: true}
 	go t.readLoop()
 	return t
 }
@@ -96,10 +97,17 @@ func (t *DCTunnel) SendData(data []byte) {
 				continue
 			}
 		}
+		applyBackpressure := body[4] == tunnel.MsgData && t.flowGate != nil
+		if applyBackpressure {
+			t.flowGate.Acquire()
+		}
 		if t.chunked {
 			t.sendChunked(wire)
 		} else {
 			t.sendRaw(wire)
+		}
+		if applyBackpressure {
+			t.flowGate.Release()
 		}
 		data = data[4+frameLen:]
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing/common/logger"
+	N "github.com/sagernet/sing/common/network"
 
 	headless "github.com/kulikov0/headless-client"
 	"github.com/kulikov0/headless-client/websocket"
@@ -25,6 +26,7 @@ const (
 )
 
 type PullClient struct {
+	dialer N.Dialer
 	cfg    PullConfigResult
 	ua     string
 	origin string
@@ -38,11 +40,11 @@ type PullClient struct {
 	onUserLeave     func(string)
 }
 
-func NewPullClient(cfg PullConfigResult, ua, origin string, log logger.ContextLogger) *PullClient {
+func NewPullClient(cfg PullConfigResult, ua, origin string, dialer N.Dialer, log logger.ContextLogger) *PullClient {
 	if log == nil {
 		log = logger.NOP()
 	}
-	return &PullClient{cfg: cfg, ua: ua, origin: origin, logger: log}
+	return &PullClient{cfg: cfg, ua: ua, origin: origin, logger: log, dialer: dialer}
 }
 
 func (p *PullClient) SetOnUsersAnswered(fn func([]string)) { p.onUsersAnswered = fn }
@@ -74,7 +76,7 @@ func (p *PullClient) connect() error {
 	if p.origin != "" {
 		headers.Set("Origin", p.origin)
 	}
-	dialer := headless.ChromeWindows.WebSocketDialer(headless.TLSOptions{})
+	dialer := headless.ChromeWindows.WebSocketDialer(headless.TLSOptions{DialContext: common.DialContext(p.dialer)})
 	conn, resp, err := dialer.Dial(p.dialURL(), headers)
 	if err != nil {
 		if resp != nil {

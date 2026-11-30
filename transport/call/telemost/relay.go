@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
 	"github.com/sagernet/sing-box/transport/call/tunnel/rtc"
 	"github.com/sagernet/sing/common/logger"
+	N "github.com/sagernet/sing/common/network"
 
 	"github.com/kulikov0/headless-client/webrtc"
 	"github.com/pion/rtp"
@@ -23,6 +25,8 @@ const (
 )
 
 type SFURelay struct {
+	dialer       N.Dialer
+	dnsRouter    adapter.DNSRouter
 	pubPC        *webrtc.PeerConnection
 	subPC        *webrtc.PeerConnection
 	pubRemoteSet bool
@@ -138,7 +142,7 @@ func (r *SFURelay) RemoveSharingDataChannel() {
 
 func (r *SFURelay) Init(iceServers []webrtc.ICEServer) error {
 	config := webrtc.Configuration{ICEServers: iceServers}
-	pubPC, err := NewPeerConnection(config)
+	pubPC, err := NewPeerConnection(config, r.dialer, r.dnsRouter)
 	if err != nil {
 		return err
 	}
@@ -176,7 +180,7 @@ func (r *SFURelay) Init(iceServers []webrtc.ICEServer) error {
 			}
 		}
 	})
-	subPC, err := NewPeerConnection(config)
+	subPC, err := NewPeerConnection(config, r.dialer, r.dnsRouter)
 	if err != nil {
 		pubPC.Close()
 		return err

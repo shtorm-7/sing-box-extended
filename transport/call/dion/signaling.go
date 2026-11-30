@@ -1,11 +1,9 @@
 package dion
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/sagernet/sing-box/transport/call/common"
 	"github.com/sagernet/sing/common/logger"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
 	headless "github.com/kulikov0/headless-client"
@@ -335,12 +332,7 @@ func DialSignaling(wssURL string, opts SignalingDialOptions) (*SignalingClient, 
 		}
 		wssURL = wssURL + joiner + "socket_version=2.0"
 	}
-	var netDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
-	if opts.Dialer != nil {
-		netDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return opts.Dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
-		}
-	}
+	netDialContext := common.DialContext(opts.Dialer)
 	dialer := headless.ChromeWindows.WebSocketDialer(headless.TLSOptions{DialContext: netDialContext})
 	dialer.HandshakeTimeout = 10 * time.Second
 	if netDialContext != nil {

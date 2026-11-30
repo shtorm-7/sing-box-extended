@@ -7,6 +7,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/transport/call/bitrix"
+	"github.com/sagernet/sing-box/transport/call/blink"
 	"github.com/sagernet/sing-box/transport/call/dion"
 	"github.com/sagernet/sing-box/transport/call/telemost"
 	"github.com/sagernet/sing-box/transport/call/tunnel"
@@ -25,18 +26,21 @@ const (
 )
 
 type Config struct {
-	Platform     string
-	Mode         string
-	JoinLink     string
-	Cookies      string
-	CookieString string
-	Email        string
-	Password     string
-	ReadBuffer   int
-	Role         Role
-	Dialer       N.Dialer
-	DNSRouter    adapter.DNSRouter
-	Logger       logger.ContextLogger
+	Platform          string
+	Mode              string
+	JoinLink          string
+	Cookies           string
+	CookieString      string
+	CredentialsPath   string
+	Email             string
+	Password          string
+	ReadBuffer        int
+	MaxBufferedAmount int
+	Role              Role
+	Dialer            N.Dialer
+	DNSRouter         adapter.DNSRouter
+	Logger            logger.ContextLogger
+	InitializeBridge  func(*Bridge)
 }
 
 func Connect(ctx context.Context, cfg Config) (*Bridge, error) {
@@ -44,6 +48,7 @@ func Connect(ctx context.Context, cfg Config) (*Bridge, error) {
 	if readBuf <= 0 {
 		readBuf = 32768
 	}
+	maximumBufferedAmount := uint64(max(cfg.MaxBufferedAmount, 0))
 	log := cfg.Logger
 	if log == nil {
 		log = logger.NOP()
@@ -56,7 +61,7 @@ func Connect(ctx context.Context, cfg Config) (*Bridge, error) {
 	case "telemost":
 		switch cfg.Role {
 		case RoleCreator:
-			relay, joinLink, err := telemost.ConnectCreator(ctx, cookieStr, cfg.JoinLink, readBuf, cfg.Dialer, log)
+			relay, joinLink, err := telemost.ConnectCreator(ctx, cookieStr, cfg.JoinLink, readBuf, cfg.Dialer, cfg.DNSRouter, log)
 			if err != nil {
 				return nil, err
 			}
@@ -69,17 +74,44 @@ func Connect(ctx context.Context, cfg Config) (*Bridge, error) {
 			}
 			return &Bridge{relay: relay}, nil
 		}
+	case "blink":
+		if cfg.Role != RoleCreator && cfg.Role != RoleJoiner {
+			break
+		}
+		blinkContext, cancel := context.WithCancel(ctx)
+		relay, err := blink.Connect(blinkContext, blink.Config{
+			JoinLink:              cfg.JoinLink,
+			CookieString:          cookieStr,
+			CredentialsPath:       cfg.CredentialsPath,
+			Mode:                  cfg.Mode,
+			ReadBuffer:            readBuf,
+			MaximumBufferedAmount: maximumBufferedAmount,
+			Creator:               cfg.Role == RoleCreator,
+			Dialer:                cfg.Dialer,
+			DNSRouter:             cfg.DNSRouter,
+			Logger:                log,
+			InitializeBridge: func(relay *tunnel.RelayBridge) {
+				if cfg.InitializeBridge != nil {
+					cfg.InitializeBridge(NewBridge(relay))
+				}
+			},
+		})
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		return &Bridge{relay: relay, cancel: cancel}, nil
 	case "wbstream":
 		switch cfg.Role {
 		case RoleCreator:
-			relay, joinLink, err := wbstream.ConnectCreator(ctx, cookieStr, cfg.JoinLink, cfg.Mode, readBuf, cfg.Dialer, log)
+			relay, joinLink, err := wbstream.ConnectCreator(ctx, cookieStr, cfg.JoinLink, cfg.Mode, readBuf, cfg.Dialer, cfg.DNSRouter, log, maximumBufferedAmount)
 			if err != nil {
 				return nil, err
 			}
 			log.Notice(fmt.Sprintf("call[wbstream]: join_link=%s", joinLink))
 			return &Bridge{relay: relay}, nil
 		case RoleJoiner:
-			relay, err := wbstream.ConnectJoiner(ctx, cfg.JoinLink, "", cfg.Mode, readBuf, cfg.Dialer, cfg.DNSRouter, log)
+			relay, err := wbstream.ConnectJoiner(ctx, cfg.JoinLink, "", cfg.Mode, readBuf, cfg.Dialer, cfg.DNSRouter, log, maximumBufferedAmount)
 			if err != nil {
 				return nil, err
 			}
@@ -88,23 +120,25 @@ func Connect(ctx context.Context, cfg Config) (*Bridge, error) {
 	case "vk":
 		switch cfg.Role {
 		case RoleCreator:
-			relay, joinLink, err := vk.ConnectCreator(ctx, cookieStr, cfg.JoinLink, readBuf, cfg.Dialer, cfg.DNSRouter, log)
+			relay, joinLink, err := vk.ConnectCreator(ctx, cookieStr, cfg.JoinLink, readBuf, cfg.Dialer, cfg.DNSRouter, log, maximumBufferedAmount)
 			if err != nil {
 				return nil, err
 			}
 			log.Notice(fmt.Sprintf("call[vk]: join_link=%s", joinLink))
 			return &Bridge{relay: relay}, nil
 		case RoleJoiner:
-			relay, err := vk.ConnectJoiner(ctx, cfg.JoinLink, "", readBuf, cfg.Dialer, cfg.DNSRouter, log)
+			joinerContext, cancel := context.WithCancel(ctx)
+			relay, err := vk.ConnectJoiner(joinerContext, cfg.JoinLink, "", readBuf, cfg.Dialer, cfg.DNSRouter, log, cfg.Mode == "video+kcp")
 			if err != nil {
+				cancel()
 				return nil, err
 			}
-			return &Bridge{relay: relay}, nil
+			return &Bridge{relay: relay, cancel: cancel}, nil
 		}
 	case "bitrix":
 		switch cfg.Role {
 		case RoleJoiner:
-			relay, err := bitrix.ConnectJoiner(ctx, cfg.JoinLink, "", cfg.Mode, readBuf, cfg.Dialer, log)
+			relay, err := bitrix.ConnectJoiner(ctx, cfg.JoinLink, "", cfg.Mode, readBuf, cfg.Dialer, cfg.DNSRouter, log, maximumBufferedAmount)
 			if err != nil {
 				return nil, err
 			}
@@ -131,7 +165,8 @@ func Connect(ctx context.Context, cfg Config) (*Bridge, error) {
 }
 
 type Bridge struct {
-	relay *tunnel.RelayBridge
+	relay  *tunnel.RelayBridge
+	cancel context.CancelFunc
 }
 
 func NewBridge(relay *tunnel.RelayBridge) *Bridge {
@@ -139,6 +174,9 @@ func NewBridge(relay *tunnel.RelayBridge) *Bridge {
 }
 
 func (b *Bridge) Close() error {
+	if b.cancel != nil {
+		b.cancel()
+	}
 	b.relay.Close()
 	return nil
 }
