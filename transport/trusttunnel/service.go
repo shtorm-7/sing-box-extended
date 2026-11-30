@@ -223,3 +223,7 @@ func (w *h2ConnWrapper) CloseWrapper() {
 	defer w.access.Unlock()
 	w.closed = true
 }
+
+func (w *h2ConnWrapper) NeedAdditionalReadDeadline() bool {
+	return true
+}
