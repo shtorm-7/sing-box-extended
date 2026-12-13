@@ -62,6 +62,7 @@ type NetworkManager struct {
 	startedCtx              context.Context
 	interfaceUpdateAccess   sync.Mutex
 	interfaceUpdateCancel   context.CancelFunc
+	bindInterface           common.TypedValue[*control.Interface]
 	networkResetPending     bool
 	resetRunAccess          sync.Mutex
 	powerUpdateAccess       sync.Mutex
@@ -173,11 +174,23 @@ func (r *NetworkManager) Start(stage adapter.StartStage, scope *adapter.Scope) e
 				return err
 			}
 			scope.Add(r.interfaceMonitor.Close)
-			interfaceUpdateElement := r.interfaceMonitor.RegisterCallback(r.notifyInterfaceUpdate)
-			scope.Add(func() error {
-				r.interfaceMonitor.UnregisterCallback(interfaceUpdateElement)
-				return nil
-			})
+			if !r.autoDetectInterface && r.defaultOptions.BindInterface != "" {
+				bindInterface, err := r.interfaceFinder.ByName(r.defaultOptions.BindInterface)
+				if err == nil && bindInterface.Flags&net.FlagUp != 0 {
+					r.bindInterface.Store(bindInterface)
+				}
+				bindInterfaceUpdateElement := r.interfaceFinder.RegisterInterfaceUpdateCallback(r.notifyBindInterfaceUpdate)
+				scope.Add(func() error {
+					r.interfaceFinder.UnregisterInterfaceUpdateCallback(bindInterfaceUpdateElement)
+					return nil
+				})
+			} else {
+				interfaceUpdateElement := r.interfaceMonitor.RegisterCallback(r.notifyInterfaceUpdate)
+				scope.Add(func() error {
+					r.interfaceMonitor.UnregisterCallback(interfaceUpdateElement)
+					return nil
+				})
+			}
 		}
 	case adapter.StartStateStart:
 		if C.IsAndroid && r.platformInterface == nil {
@@ -317,7 +330,12 @@ func (r *NetworkManager) UpdateInterfaces() error {
 }
 
 func (r *NetworkManager) DefaultNetworkInterface() *adapter.NetworkInterface {
-	iif := r.interfaceMonitor.DefaultInterface()
+	var iif *control.Interface
+	if !r.autoDetectInterface && r.defaultOptions.BindInterface != "" {
+		iif = r.bindInterface.Load()
+	} else if r.interfaceMonitor != nil {
+		iif = r.interfaceMonitor.DefaultInterface()
+	}
 	if iif == nil {
 		return nil
 	}
@@ -505,8 +523,33 @@ func (r *NetworkManager) notifyInterfaceUpdate(_ *control.Interface, _ int) {
 	}
 }
 
+func (r *NetworkManager) notifyBindInterfaceUpdate(interfaces []control.Interface) {
+	var bindInterface *control.Interface
+	bindInterfaceIndex := slices.IndexFunc(interfaces, func(it control.Interface) bool {
+		return it.Name == r.defaultOptions.BindInterface && it.Flags&net.FlagUp != 0
+	})
+	if bindInterfaceIndex != -1 {
+		bindInterface = &interfaces[bindInterfaceIndex]
+	}
+	r.interfaceUpdateAccess.Lock()
+	defer r.interfaceUpdateAccess.Unlock()
+	if !tun.InterfaceChanged(r.bindInterface.Load(), bindInterface) {
+		return
+	}
+	r.bindInterface.Store(bindInterface)
+	r.networkResetPending = true
+	if r.startedCtx != nil {
+		r.dispatchInterfaceUpdateLocked()
+	}
+}
+
 func (r *NetworkManager) dispatchInterfaceUpdateLocked() {
-	defaultInterface := r.interfaceMonitor.DefaultInterface()
+	var defaultInterface *control.Interface
+	if !r.autoDetectInterface && r.defaultOptions.BindInterface != "" {
+		defaultInterface = r.bindInterface.Load()
+	} else {
+		defaultInterface = r.interfaceMonitor.DefaultInterface()
+	}
 	if defaultInterface == nil {
 		r.pauseManager.NetworkPause()
 		r.logger.Error("missing default interface")

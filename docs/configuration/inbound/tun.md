@@ -88,9 +88,9 @@ icon: material/new-box
   "iproute2_table_index": 2022,
   "iproute2_rule_index": 9000,
   "auto_redirect": true,
-  "auto_redirect_input_mark": "0x04000000",
-  "auto_redirect_output_mark": "0x08000000",
-  "auto_redirect_reset_mark": "0x10000000",
+  "auto_redirect_input_mark": "0x2023",
+  "auto_redirect_output_mark": "0x2024",
+  "auto_redirect_reset_mark": "0x2025",
   "auto_redirect_nfqueue": 100,
   "auto_redirect_iproute2_fallback_rule_index": 32768,
   "exclude_mptcp": false,
@@ -259,13 +259,16 @@ How DNS is handled on the TUN interface.
 
 `hijack` adds the following on top of `native`:
 
-*On Linux*: DNS sent to addresses on the host's own interfaces (such as
-`127.0.0.53` or the host's LAN-side IP) is not hijacked.
+*On Linux*: DNS sent by the host itself to addresses on its own interfaces
+(such as `127.0.0.53` or the host's LAN-side IP) is not hijacked.
 
 - Without `auto_redirect`, port 53 traffic to directly-attached subnets is
-  also routed through the TUN.
+  also routed through the TUN. DNS sent by other devices to addresses on the
+  host's interfaces (such as LAN clients using the gateway's LAN-side IP as
+  their DNS server) is not hijacked.
 - With `auto_redirect`, port 53 traffic is redirected to
-  [`dns_address`](#dns_address).
+  [`dns_address`](#dns_address), including DNS sent by other devices to
+  addresses on the host's interfaces.
 
 *On Windows with [`strict_route`](#strict_route)*: port 53 traffic going
 through interfaces other than the TUN is blocked.
@@ -361,7 +364,7 @@ Conflict with `route.default_mark` and `[dialOptions].routing_mark`.
 
 Connection input mark used by `auto_redirect`.
 
-`0x04000000` is used by default.
+`0x2023` is used by default.
 
 #### auto_redirect_output_mark
 
@@ -369,7 +372,7 @@ Connection input mark used by `auto_redirect`.
 
 Connection output mark used by `auto_redirect`.
 
-`0x08000000` is used by default.
+`0x2024` is used by default.
 
 #### auto_redirect_reset_mark
 
@@ -377,7 +380,7 @@ Connection output mark used by `auto_redirect`.
 
 Connection reset mark used by `auto_redirect` pre-matching.
 
-`0x10000000` is used by default.
+`0x2025` is used by default.
 
 #### auto_redirect_nfqueue
 

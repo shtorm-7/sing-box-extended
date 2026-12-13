@@ -2,6 +2,19 @@
 icon: material/alert-decagram
 ---
 
+#### 1.14.9
+
+* iOS/tvOS: Reject `tun.loopback_address` in App Store builds
+* Fixes and improvements
+
+#### 1.14.8
+
+* Fixes and improvements
+
+#### 1.14.7
+
+* Fixes and improvements
+
 #### 1.14.6
 
 * Fixes and improvements

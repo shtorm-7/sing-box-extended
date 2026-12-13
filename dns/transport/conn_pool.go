@@ -35,11 +35,16 @@ type ConnPool[T comparable] struct {
 	state  *connPoolState[T]
 }
 
+type connPoolEntry struct {
+	users  int
+	cancel context.CancelCauseFunc
+}
+
 type connPoolState[T comparable] struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 
-	all map[T]struct{}
+	all map[T]*connPoolEntry
 
 	idle         list.List[T]
 	idleElements map[T]*list.Element[T]
@@ -47,10 +52,8 @@ type connPoolState[T comparable] struct {
 	shared        T
 	hasShared     bool
 	sharedClaimed bool
-	sharedUsers   int
 	sharedWaiters int
 	sharedCtx     context.Context
-	sharedCancel  context.CancelCauseFunc
 
 	connecting *connPoolConnect[T]
 }
@@ -76,7 +79,7 @@ func newConnPoolState[T comparable](mode ConnPoolMode) *connPoolState[T] {
 	state := &connPoolState[T]{
 		ctx:    ctx,
 		cancel: cancel,
-		all:    make(map[T]struct{}),
+		all:    make(map[T]*connPoolEntry),
 	}
 	if mode == ConnPoolOrdered {
 		state.idleElements = make(map[T]*list.Element[T])
@@ -113,21 +116,33 @@ func (p *ConnPool[T]) Release(conn T, reuse bool) {
 		return
 	}
 	state := p.state
-	if _, tracked := state.all[conn]; !tracked {
+	entry, tracked := state.all[conn]
+	if !tracked {
 		p.access.Unlock()
 		p.options.Close(conn, net.ErrClosed)
 		return
 	}
-	if !reuse || !p.options.IsAlive(conn) {
-		p.removeConn(state, conn, net.ErrClosed)
-		p.access.Unlock()
-		p.options.Close(conn, net.ErrClosed)
-		return
+	if entry.users > 0 {
+		entry.users--
 	}
-	if p.options.Mode == ConnPoolSingle && state.hasShared && state.shared == conn && state.sharedUsers > 0 {
-		state.sharedUsers--
-	}
-	if p.options.Mode == ConnPoolOrdered {
+	switch p.options.Mode {
+	case ConnPoolSingle:
+		isCurrentShared := state.hasShared && state.shared == conn
+		if !reuse || !p.options.IsAlive(conn) || !isCurrentShared {
+			shouldClose := p.retireShared(state, conn)
+			p.access.Unlock()
+			if shouldClose {
+				p.options.Close(conn, net.ErrClosed)
+			}
+			return
+		}
+	case ConnPoolOrdered:
+		if !reuse || !p.options.IsAlive(conn) {
+			p.removeConn(state, conn, net.ErrClosed)
+			p.access.Unlock()
+			p.options.Close(conn, net.ErrClosed)
+			return
+		}
 		if _, idle := state.idleElements[conn]; !idle {
 			state.idleElements[conn] = state.idle.PushBack(conn)
 		}
@@ -177,8 +192,27 @@ func (p *ConnPool[T]) releaseSlot() {
 	}
 }
 
-// removeConn must be called with p.access held.
+func (p *ConnPool[T]) retireShared(state *connPoolState[T], conn T) bool {
+	if state.hasShared && state.shared == conn {
+		var zero T
+		state.shared = zero
+		state.hasShared = false
+		state.sharedClaimed = false
+		state.sharedCtx = nil
+	}
+	entry, tracked := state.all[conn]
+	if !tracked || entry.users > 0 {
+		return false
+	}
+	delete(state.all, conn)
+	if entry.cancel != nil {
+		entry.cancel(net.ErrClosed)
+	}
+	return true
+}
+
 func (p *ConnPool[T]) removeConn(state *connPoolState[T], conn T, cause error) {
+	entry, tracked := state.all[conn]
 	delete(state.all, conn)
 	switch p.options.Mode {
 	case ConnPoolSingle:
@@ -187,12 +221,10 @@ func (p *ConnPool[T]) removeConn(state *connPoolState[T], conn T, cause error) {
 			state.shared = zero
 			state.hasShared = false
 			state.sharedClaimed = false
-			state.sharedUsers = 0
 			state.sharedCtx = nil
-			if state.sharedCancel != nil {
-				state.sharedCancel(cause)
-				state.sharedCancel = nil
-			}
+		}
+		if tracked && entry.cancel != nil {
+			entry.cancel(cause)
 		}
 	case ConnPoolOrdered:
 		if element, loaded := state.idleElements[conn]; loaded {
@@ -209,7 +241,7 @@ func (p *ConnPool[T]) CloseIdle() {
 		return
 	}
 	state := p.state
-	if p.options.Mode != ConnPoolSingle || !state.hasShared || state.sharedUsers > 0 || state.sharedWaiters > 0 {
+	if p.options.Mode != ConnPoolSingle || !state.hasShared || state.all[state.shared].users > 0 || state.sharedWaiters > 0 {
 		p.access.Unlock()
 		return
 	}
@@ -260,6 +292,7 @@ func (p *ConnPool[T]) acquireOrdered(ctx context.Context, dial func(context.Cont
 			idleConn := current.idle.Remove(element)
 			delete(current.idleElements, idleConn)
 			if p.options.IsAlive(idleConn) {
+				current.all[idleConn].users = 1
 				p.access.Unlock()
 				return idleConn, false, nil
 			}
@@ -313,7 +346,7 @@ func (p *ConnPool[T]) dialAndInstall(ctx context.Context, current *connPoolState
 		p.options.Close(conn, net.ErrClosed)
 		return zero, false, net.ErrClosed
 	}
-	current.all[conn] = struct{}{}
+	current.all[conn] = &connPoolEntry{users: 1}
 	p.access.Unlock()
 	return conn, true, nil
 }
@@ -332,14 +365,16 @@ func (p *ConnPool[T]) acquireShared(ctx context.Context, dial func(context.Conte
 			if p.options.IsAlive(conn) {
 				created := !current.sharedClaimed
 				current.sharedClaimed = true
-				current.sharedUsers++
+				current.all[conn].users++
 				connCtx := current.sharedCtx
 				p.access.Unlock()
 				return conn, connCtx, created, nil
 			}
-			p.removeConn(current, conn, net.ErrClosed)
+			shouldClose := p.retireShared(current, conn)
 			p.access.Unlock()
-			p.options.Close(conn, net.ErrClosed)
+			if shouldClose {
+				p.options.Close(conn, net.ErrClosed)
+			}
 			continue
 		}
 
@@ -414,8 +449,7 @@ func (p *ConnPool[T]) connectSingle(current *connPoolState[T], state *connPoolCo
 		current.shared = conn
 		current.hasShared = true
 		current.sharedCtx = sharedCtx
-		current.sharedCancel = sharedCancel
-		current.all[conn] = struct{}{}
+		current.all[conn] = &connPoolEntry{cancel: sharedCancel}
 	}
 	p.access.Unlock()
 
@@ -453,15 +487,17 @@ func (p *ConnPool[T]) collectShared(current *connPoolState[T], state *connPoolCo
 
 	conn := current.shared
 	if !p.options.IsAlive(conn) {
-		p.removeConn(current, conn, net.ErrClosed)
+		shouldClose := p.retireShared(current, conn)
 		p.access.Unlock()
-		p.options.Close(conn, net.ErrClosed)
+		if shouldClose {
+			p.options.Close(conn, net.ErrClosed)
+		}
 		return zero, nil, false, true, nil
 	}
 
 	created := !current.sharedClaimed
 	current.sharedClaimed = true
-	current.sharedUsers++
+	current.all[conn].users++
 	connCtx := current.sharedCtx
 	p.access.Unlock()
 	return conn, connCtx, created, false, nil
@@ -469,7 +505,10 @@ func (p *ConnPool[T]) collectShared(current *connPoolState[T], state *connPoolCo
 
 func (p *ConnPool[T]) closeState(state *connPoolState[T], cause error) {
 	state.cancel(cause)
-	for conn := range state.all {
+	for conn, entry := range state.all {
+		if entry.cancel != nil {
+			entry.cancel(cause)
+		}
 		p.options.Close(conn, cause)
 	}
 }

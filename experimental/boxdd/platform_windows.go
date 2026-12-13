@@ -128,6 +128,10 @@ func (p *windowsPlatformInterface) UnderNetworkExtension() bool {
 	return false
 }
 
+func (p *windowsPlatformInterface) UnderAppStore() bool {
+	return false
+}
+
 func (p *windowsPlatformInterface) NetworkExtensionIncludeAllNetworks() bool {
 	return false
 }
