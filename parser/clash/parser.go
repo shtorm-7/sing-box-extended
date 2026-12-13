@@ -5,7 +5,6 @@ import (
 
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
-	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
 
 	"gopkg.in/yaml.v3"
@@ -25,7 +24,7 @@ type _ClashProxy struct {
 type ClashProxy _ClashProxy
 
 type Proxy interface {
-	Build() any
+	Build() (any, error)
 }
 
 func (c *ClashProxy) UnmarshalYAML(value *yaml.Node) error {
@@ -79,15 +78,19 @@ func (c *ClashProxy) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-func (c *ClashProxy) Build() option.Outbound {
+func (c *ClashProxy) Build() (option.Outbound, error) {
 	outbound := option.Outbound{
 		Tag:  c.Name,
 		Type: c.SingType,
 	}
 	if c.Options != nil {
-		outbound.Options = c.Options.Build()
+		options, err := c.Options.Build()
+		if err != nil {
+			return option.Outbound{}, E.Cause(err, "build proxy ", c.Name)
+		}
+		outbound.Options = options
 	}
-	return outbound
+	return outbound, nil
 }
 
 func ParseClashSubscription(_ context.Context, content string) ([]option.Outbound, error) {
@@ -96,11 +99,16 @@ func ParseClashSubscription(_ context.Context, content string) ([]option.Outboun
 	if err != nil {
 		return nil, E.Cause(err, "parse clash config")
 	}
-	outbounds := common.FilterIsInstance(config.Proxies, func(proxy ClashProxy) (option.Outbound, bool) {
+	outbounds := make([]option.Outbound, 0, len(config.Proxies))
+	for _, proxy := range config.Proxies {
 		if proxy.SingType == "" {
-			return option.Outbound{}, false
+			continue
 		}
-		return proxy.Build(), true
-	})
+		outbound, err := proxy.Build()
+		if err != nil {
+			return nil, err
+		}
+		outbounds = append(outbounds, outbound)
+	}
 	return outbounds, nil
 }

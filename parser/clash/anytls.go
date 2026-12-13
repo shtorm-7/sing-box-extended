@@ -16,7 +16,7 @@ type AnyTLSOption struct {
 	MinIdleSession           int    `yaml:"min-idle-session,omitempty"`
 }
 
-func (a *AnyTLSOption) Build() any {
+func (a *AnyTLSOption) Build() (any, error) {
 	a.TLS = true
 	return &option.AnyTLSOutboundOptions{
 		DialerOptions:               a.DialerOptions.Build(),
@@ -26,5 +26,5 @@ func (a *AnyTLSOption) Build() any {
 		IdleSessionCheckInterval:    badoption.Duration(a.IdleSessionCheckInterval),
 		IdleSessionTimeout:          badoption.Duration(a.IdleSessionTimeout),
 		MinIdleSession:              a.MinIdleSession,
-	}
+	}, nil
 }

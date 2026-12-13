@@ -24,7 +24,7 @@ type VmessOption struct {
 	MuxOpts             *MuxOptions  `yaml:"smux,omitempty"`
 }
 
-func (v *VmessOption) Build() any {
+func (v *VmessOption) Build() (any, error) {
 	if v.TLSOptions != nil {
 		v.SNI = v.ServerName
 	}
@@ -38,6 +38,10 @@ func (v *VmessOption) Build() any {
 	case "packet":
 		v.PacketEncoding = "packetaddr"
 	}
+	transport, err := clashTransport(v.Network, v.HTTPOpts, v.HTTP2Opts, v.GrpcOpts, v.WSOpts, XHTTPOptions{}, v.ServerOptions, v.TLSOptions)
+	if err != nil {
+		return nil, err
+	}
 	return &option.VMessOutboundOptions{
 		DialerOptions:               v.DialerOptions.Build(),
 		ServerOptions:               v.ServerOptions.Build(),
@@ -50,6 +54,6 @@ func (v *VmessOption) Build() any {
 		OutboundTLSOptionsContainer: clashTLSOptions(v.Server, v.TLSOptions),
 		PacketEncoding:              v.PacketEncoding,
 		Multiplex:                   v.MuxOpts.Build(),
-		Transport:                   clashTransport(v.Network, v.HTTPOpts, v.HTTP2Opts, v.GrpcOpts, v.WSOpts),
-	}
+		Transport:                   transport,
+	}, nil
 }

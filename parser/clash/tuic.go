@@ -22,7 +22,7 @@ type TuicOption struct {
 	UDPOverStream        bool   `yaml:"udp-over-stream,omitempty"`
 }
 
-func (t *TuicOption) Build() any {
+func (t *TuicOption) Build() (any, error) {
 	t.TLS = true
 	t.TFO = t.FastOpen
 	options := &option.TUICOutboundOptions{
@@ -43,5 +43,5 @@ func (t *TuicOption) Build() any {
 	if t.DisableSni {
 		options.TLS.DisableSNI = true
 	}
-	return options
+	return options, nil
 }

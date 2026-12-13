@@ -133,8 +133,17 @@ func clashSpeedToNetworkBytes(speed string) *byteformats.NetworkBytesCompat {
 	return networkBytes
 }
 
-func clashTransport(network string, httpOpts HTTPOptions, h2Opts HTTP2Options, grpcOpts GrpcOptions, wsOpts WSOptions) *option.V2RayTransportOptions {
+func clashTransport(network string, httpOpts HTTPOptions, h2Opts HTTP2Options, grpcOpts GrpcOptions, wsOpts WSOptions, xhttpOptions XHTTPOptions, server ServerOptions, tlsOptions *TLSOptions) (*option.V2RayTransportOptions, error) {
 	switch network {
+	case "xhttp":
+		transport, err := xhttpOptions.Build(server, tlsOptions)
+		if err != nil {
+			return nil, err
+		}
+		return &option.V2RayTransportOptions{
+			Type:         C.V2RayTransportTypeXHTTP,
+			XHTTPOptions: transport,
+		}, nil
 	case "http":
 		return &option.V2RayTransportOptions{
 			Type: C.V2RayTransportTypeHTTP,
@@ -143,7 +152,7 @@ func clashTransport(network string, httpOpts HTTPOptions, h2Opts HTTP2Options, g
 				Path:    clashStringList(httpOpts.Path),
 				Headers: httpOpts.Headers,
 			},
-		}
+		}, nil
 	case "h2":
 		return &option.V2RayTransportOptions{
 			Type: C.V2RayTransportTypeHTTP,
@@ -151,14 +160,14 @@ func clashTransport(network string, httpOpts HTTPOptions, h2Opts HTTP2Options, g
 				Path: h2Opts.Path,
 				Host: h2Opts.Host,
 			},
-		}
+		}, nil
 	case "grpc":
 		return &option.V2RayTransportOptions{
 			Type: C.V2RayTransportTypeGRPC,
 			GRPCOptions: option.V2RayGRPCOptions{
 				ServiceName: grpcOpts.GrpcServiceName,
 			},
-		}
+		}, nil
 	case "ws":
 		headers := clashHeaders(wsOpts.Headers)
 		if wsOpts.V2rayHttpUpgrade {
@@ -173,7 +182,7 @@ func clashTransport(network string, httpOpts HTTPOptions, h2Opts HTTP2Options, g
 					Path:    wsOpts.Path,
 					Headers: headers,
 				},
-			}
+			}, nil
 		}
 		return &option.V2RayTransportOptions{
 			Type: C.V2RayTransportTypeWebsocket,
@@ -183,9 +192,9 @@ func clashTransport(network string, httpOpts HTTPOptions, h2Opts HTTP2Options, g
 				MaxEarlyData:        uint32(wsOpts.MaxEarlyData),
 				EarlyDataHeaderName: wsOpts.EarlyDataHeaderName,
 			},
-		}
+		}, nil
 	default:
-		return nil
+		return nil, nil
 	}
 }
 

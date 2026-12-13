@@ -10,12 +10,12 @@ type Socks5Option struct {
 	UDP           bool   `yaml:"udp,omitempty"`
 }
 
-func (s *Socks5Option) Build() any {
+func (s *Socks5Option) Build() (any, error) {
 	return &option.SOCKSOutboundOptions{
 		DialerOptions: s.DialerOptions.Build(),
 		ServerOptions: s.ServerOptions.Build(),
 		Username:      s.UserName,
 		Password:      s.Password,
 		Network:       clashNetworks(s.UDP),
-	}
+	}, nil
 }

@@ -18,7 +18,7 @@ type Hysteria2Option struct {
 	ObfsPassword  string `yaml:"obfs-password,omitempty"`
 }
 
-func (h *Hysteria2Option) Build() any {
+func (h *Hysteria2Option) Build() (any, error) {
 	h.TLS = true
 	return &option.Hysteria2OutboundOptions{
 		DialerOptions:               h.DialerOptions.Build(),
@@ -30,5 +30,5 @@ func (h *Hysteria2Option) Build() any {
 		Obfs:                        clashHysteria2Obfs(h.Obfs, h.ObfsPassword),
 		Password:                    h.Password,
 		OutboundTLSOptionsContainer: clashTLSOptions(h.Server, &h.TLSOptions),
-	}
+	}, nil
 }

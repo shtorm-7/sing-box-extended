@@ -79,62 +79,56 @@ func parseVLESSLink(link string) (option.Outbound, error) {
 				} else {
 					TLSOptions.ALPN = []string{"h2", "http/1.1"}
 				}
-				if host, exists := proxy["host"]; exists && host != "" {
-					Transport.XHTTPOptions.Host = host
-				}
-				if path, exists := proxy["path"]; exists && path != "" {
-					Transport.XHTTPOptions.Path = path
-				}
-				if mode, exists := proxy["mode"]; exists && mode != "" {
-					Transport.XHTTPOptions.Mode = mode
-				}
+				transport := &Transport.XHTTPOptions
 				if padding := proxy["x_padding_bytes"]; padding != "" {
 					if paddingRange, err := common.ParseXHTTPRange(padding); err == nil {
-						Transport.XHTTPOptions.XPaddingBytes = paddingRange
+						transport.XPaddingBytes = paddingRange
 					}
 				}
 				if extra := proxy["extra"]; extra != "" {
 					decodedExtra, err := common.DecodeBase64URLSafe(extra)
+					if err != nil {
+						return option.Outbound{}, E.Cause(err, "invalid XHTTP extra")
+					}
 					var fields map[string]json.RawMessage
-					if err == nil && json.Unmarshal([]byte(decodedExtra), &fields) == nil && fields != nil {
-						xhttpOptions := &Transport.XHTTPOptions
-						decodeOption(fields, "headers", "headers", &xhttpOptions.Headers)
-						decodeOption(fields, "x_padding_bytes", "xPaddingBytes", &xhttpOptions.XPaddingBytes)
-						decodeOption(fields, "x_padding_obfs_mode", "xPaddingObfsMode", &xhttpOptions.XPaddingObfsMode)
-						decodeOption(fields, "x_padding_key", "xPaddingKey", &xhttpOptions.XPaddingKey)
-						decodeOption(fields, "x_padding_header", "xPaddingHeader", &xhttpOptions.XPaddingHeader)
-						decodeOption(fields, "x_padding_placement", "xPaddingPlacement", &xhttpOptions.XPaddingPlacement)
-						decodeOption(fields, "x_padding_method", "xPaddingMethod", &xhttpOptions.XPaddingMethod)
-						decodeOption(fields, "no_grpc_header", "noGRPCHeader", &xhttpOptions.NoGRPCHeader)
-						decodeOption(fields, "no_sse_header", "noSSEHeader", &xhttpOptions.NoSSEHeader)
-						decodeOption(fields, "sc_max_each_post_bytes", "scMaxEachPostBytes", &xhttpOptions.ScMaxEachPostBytes)
-						decodeOption(fields, "sc_min_posts_interval_ms", "scMinPostsIntervalMs", &xhttpOptions.ScMinPostsIntervalMs)
-						decodeOption(fields, "sc_max_buffered_posts", "scMaxBufferedPosts", &xhttpOptions.ScMaxBufferedPosts)
-						decodeOption(fields, "sc_stream_up_server_secs", "scStreamUpServerSecs", &xhttpOptions.ScStreamUpServerSecs)
-						decodeOption(fields, "server_max_header_bytes", "serverMaxHeaderBytes", &xhttpOptions.ServerMaxHeaderBytes)
-						decodeOption(fields, "uplink_http_method", "uplinkHTTPMethod", &xhttpOptions.UplinkHTTPMethod)
-						decodeOption(fields, "uplink_data_placement", "uplinkDataPlacement", &xhttpOptions.UplinkDataPlacement)
-						decodeOption(fields, "uplink_data_key", "uplinkDataKey", &xhttpOptions.UplinkDataKey)
-						decodeOption(fields, "uplink_chunk_size", "uplinkChunkSize", &xhttpOptions.UplinkChunkSize)
-						decodeOption(fields, "session_placement", "sessionPlacement", &xhttpOptions.SessionPlacement)
-						decodeOption(fields, "session_key", "sessionKey", &xhttpOptions.SessionKey)
-						decodeOption(fields, "session_id_table", "sessionIDTable", &xhttpOptions.SessionIDTable)
-						decodeOption(fields, "session_id_length", "sessionIDLength", &xhttpOptions.SessionIDLength)
-						decodeOption(fields, "seq_placement", "seqPlacement", &xhttpOptions.SeqPlacement)
-						decodeOption(fields, "seq_key", "seqKey", &xhttpOptions.SeqKey)
-						var multiplexFields map[string]json.RawMessage
-						decodeOption(fields, "xmux", "xmux", &multiplexFields)
-						if multiplexFields != nil {
-							multiplexOptions := &option.V2RayXHTTPXmuxOptions{}
-							decodeOption(multiplexFields, "max_concurrency", "maxConcurrency", &multiplexOptions.MaxConcurrency)
-							decodeOption(multiplexFields, "max_connections", "maxConnections", &multiplexOptions.MaxConnections)
-							decodeOption(multiplexFields, "c_max_reuse_times", "cMaxReuseTimes", &multiplexOptions.CMaxReuseTimes)
-							decodeOption(multiplexFields, "h_max_request_times", "hMaxRequestTimes", &multiplexOptions.HMaxRequestTimes)
-							decodeOption(multiplexFields, "h_max_reusable_secs", "hMaxReusableSecs", &multiplexOptions.HMaxReusableSecs)
-							decodeOption(multiplexFields, "h_keep_alive_period", "hKeepAlivePeriod", &multiplexOptions.HKeepAlivePeriod)
-							xhttpOptions.Xmux = multiplexOptions
+					if err := json.Unmarshal([]byte(decodedExtra), &fields); err != nil {
+						return option.Outbound{}, E.Cause(err, "invalid XHTTP extra")
+					}
+					if fields == nil {
+						return option.Outbound{}, E.New("invalid XHTTP extra: null")
+					}
+					decodeOption(fields, "mode", "mode", &transport.Mode)
+					decodeXHTTPBase(fields, &transport.V2RayXHTTPBaseOptions)
+					download := fields["download_settings"]
+					if download == nil {
+						download = fields["downloadSettings"]
+					}
+					if download == nil && string(fields["download"]) != "null" {
+						download = fields["download"]
+					}
+					if download != nil {
+						var settings XHTTPDownloadOptions
+						if err := json.Unmarshal(download, &settings); err != nil {
+							return option.Outbound{}, E.Cause(err, "invalid XHTTP download settings")
+						}
+						transport.Download, err = settings.Build(options.ServerOptions)
+						if err != nil {
+							return option.Outbound{}, E.Cause(err, "build XHTTP download settings")
 						}
 					}
+				}
+				if host, exists := proxy["host"]; exists && host != "" {
+					transport.Host = host
+				}
+				if path, exists := proxy["path"]; exists && path != "" {
+					transport.Path = path
+				}
+				if mode, exists := proxy["mode"]; exists && mode != "" {
+					transport.Mode = mode
+				}
+				transport.XPaddingBytes = transport.GetNormalizedXPaddingBytes()
+				if err := transport.Validate(); err != nil {
+					return option.Outbound{}, err
 				}
 			default:
 				continue
@@ -158,6 +152,8 @@ func parseVLESSLink(link string) (option.Outbound, error) {
 		case "fp":
 			TLSOptions.UTLS.Enabled = true
 			TLSOptions.UTLS.Fingerprint = value
+		case "encryption":
+			options.Encryption = value
 		case "flow":
 			if value == "xtls-rprx-vision" {
 				options.Flow = "xtls-rprx-vision"

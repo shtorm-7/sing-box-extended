@@ -20,7 +20,7 @@ type ShadowSocksOption struct {
 	MuxOpts           *MuxOptions    `yaml:"smux,omitempty"`
 }
 
-func (s *ShadowSocksOption) Build() any {
+func (s *ShadowSocksOption) Build() (any, error) {
 	return &option.ShadowsocksOutboundOptions{
 		DialerOptions: s.DialerOptions.Build(),
 		ServerOptions: s.ServerOptions.Build(),
@@ -34,7 +34,7 @@ func (s *ShadowSocksOption) Build() any {
 			Version: uint8(s.UDPOverTCPVersion),
 		},
 		Multiplex: s.MuxOpts.Build(),
-	}
+	}, nil
 }
 
 type shadowsocksPluginOptionsBuilder map[string]any

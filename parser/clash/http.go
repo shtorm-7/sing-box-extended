@@ -11,7 +11,7 @@ type HttpOption struct {
 	Headers       map[string]string `yaml:"headers,omitempty"`
 }
 
-func (h *HttpOption) Build() any {
+func (h *HttpOption) Build() (any, error) {
 	return &option.HTTPOutboundOptions{
 		DialerOptions:               h.DialerOptions.Build(),
 		ServerOptions:               h.ServerOptions.Build(),
@@ -19,5 +19,5 @@ func (h *HttpOption) Build() any {
 		Password:                    h.Password,
 		OutboundTLSOptionsContainer: clashTLSOptions(h.Server, h.TLSOptions),
 		Headers:                     clashHeaders(h.Headers),
-	}
+	}, nil
 }

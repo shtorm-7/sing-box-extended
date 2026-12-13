@@ -17,7 +17,7 @@ type SSHOption struct {
 	HostKeyAlgorithms    []string `yaml:"host-key-algorithms,omitempty"`
 }
 
-func (s *SSHOption) Build() any {
+func (s *SSHOption) Build() (any, error) {
 	options := &option.SSHOutboundOptions{
 		DialerOptions:        s.DialerOptions.Build(),
 		ServerOptions:        s.ServerOptions.Build(),
@@ -32,5 +32,5 @@ func (s *SSHOption) Build() any {
 	} else {
 		options.PrivateKeyPath = s.PrivateKey
 	}
-	return options
+	return options, nil
 }

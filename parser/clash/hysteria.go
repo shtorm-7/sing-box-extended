@@ -24,7 +24,7 @@ type HysteriaOption struct {
 	HopInterval         int    `yaml:"hop-interval,omitempty"`
 }
 
-func (h *HysteriaOption) Build() any {
+func (h *HysteriaOption) Build() (any, error) {
 	h.TLS = true
 	h.TFO = h.FastOpen
 	return &option.HysteriaOutboundOptions{
@@ -43,5 +43,5 @@ func (h *HysteriaOption) Build() any {
 		ReceiveWindow:               uint64(h.ReceiveWindow),
 		DisableMTUDiscovery:         h.DisableMTUDiscovery,
 		OutboundTLSOptionsContainer: clashTLSOptions(h.Server, &h.TLSOptions),
-	}
+	}, nil
 }

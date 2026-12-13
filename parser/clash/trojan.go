@@ -14,8 +14,12 @@ type TrojanOption struct {
 	MuxOpts       *MuxOptions `yaml:"smux,omitempty"`
 }
 
-func (t *TrojanOption) Build() any {
+func (t *TrojanOption) Build() (any, error) {
 	t.TLS = true
+	transport, err := clashTransport(t.Network, HTTPOptions{}, HTTP2Options{}, t.GrpcOpts, t.WSOpts, XHTTPOptions{}, t.ServerOptions, &t.TLSOptions)
+	if err != nil {
+		return nil, err
+	}
 	return &option.TrojanOutboundOptions{
 		DialerOptions:               t.DialerOptions.Build(),
 		ServerOptions:               t.ServerOptions.Build(),
@@ -23,6 +27,6 @@ func (t *TrojanOption) Build() any {
 		Network:                     clashNetworks(t.UDP),
 		OutboundTLSOptionsContainer: clashTLSOptions(t.Server, &t.TLSOptions),
 		Multiplex:                   t.MuxOpts.Build(),
-		Transport:                   clashTransport(t.Network, HTTPOptions{}, HTTP2Options{}, t.GrpcOpts, t.WSOpts),
-	}
+		Transport:                   transport,
+	}, nil
 }

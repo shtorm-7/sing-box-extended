@@ -208,6 +208,10 @@ func (c *V2RayXHTTPOptions) UnmarshalJSON(bytes []byte) error {
 	if err != nil {
 		return err
 	}
+	return c.Validate()
+}
+
+func (c *V2RayXHTTPOptions) Validate() error {
 	switch c.Mode {
 	case "":
 		c.Mode = "auto"
@@ -218,7 +222,7 @@ func (c *V2RayXHTTPOptions) UnmarshalJSON(bytes []byte) error {
 	if c.Download != nil && c.Mode == "stream-one" {
 		return E.New(`can not use "download" in "stream-one" mode`)
 	}
-	err = checkV2RayXHTTPBaseOptions(c.Mode, &c.V2RayXHTTPBaseOptions)
+	err := checkV2RayXHTTPBaseOptions(c.Mode, &c.V2RayXHTTPBaseOptions)
 	if err != nil {
 		return err
 	}
@@ -320,11 +324,23 @@ func checkV2RayXHTTPBaseOptions(mode string, options *V2RayXHTTPBaseOptions) err
 		if options.SessionIDLength.From <= 0 {
 			return E.New("session_id_length.from must be greater than 0")
 		}
-		room := new(big.Int)
-		for length := options.SessionIDLength.From; length <= options.SessionIDLength.To; length++ {
-			room.Add(room, new(big.Int).Exp(big.NewInt(int64(len(options.SessionIDTable))), big.NewInt(int64(length)), nil))
+		length := options.SessionIDLength
+		const minimum = 2 << 30
+		room := int64(length.To - length.From + 1)
+		if len(options.SessionIDTable) > 1 {
+			room = minimum
+			if length.To < 31 {
+				size := big.NewInt(int64(len(options.SessionIDTable)))
+				count := new(big.Int)
+				for i := length.From; i <= length.To; i++ {
+					count.Add(count, new(big.Int).Exp(size, big.NewInt(int64(i)), nil))
+				}
+				if count.IsInt64() {
+					room = count.Int64()
+				}
+			}
 		}
-		if room.Cmp(big.NewInt(2<<30)) < 0 {
+		if room < minimum {
 			return E.New("session_id_table or session_id_length is too small")
 		}
 		for i := 0; i < len(options.SessionIDTable); i++ {
