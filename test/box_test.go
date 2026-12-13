@@ -22,11 +22,22 @@ import (
 	"github.com/sagernet/sing/protocol/socks"
 
 	"github.com/stretchr/testify/require"
+	kcp "github.com/xtaci/kcp-go/v5"
 	"go.uber.org/goleak"
 )
 
-func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(m,
+type integrationTestSuite struct {
+	tests *testing.M
+}
+
+func (s integrationTestSuite) Run() int {
+	exitCode := s.tests.Run()
+	kcp.SystemTimedSched.Close()
+	return exitCode
+}
+
+func TestMain(tests *testing.M) {
+	goleak.VerifyTestMain(integrationTestSuite{tests: tests},
 		goleak.IgnoreTopFunction("github.com/panjf2000/ants/v2.(*poolCommon).purgeStaleWorkers"),
 		goleak.IgnoreTopFunction("github.com/panjf2000/ants/v2.(*poolCommon).ticktock"),
 	)
