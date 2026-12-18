@@ -338,7 +338,9 @@ func (e *Endpoint) Lookup(address netip.Addr) *device.Peer {
 }
 
 func (e *Endpoint) BindUpdate() error {
-	if e.device == nil {
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	if e.device == nil || e.pause != nil && e.pause.IsNetworkPaused() {
 		return nil
 	}
 	return e.device.BindUpdate()
@@ -347,17 +349,17 @@ func (e *Endpoint) BindUpdate() error {
 func (e *Endpoint) onPauseUpdated(event int) {
 	switch event {
 	case pause.EventNetworkPause, pause.EventNetworkWake:
-		go e.updateNetworkPause()
+		go e.updateNetworkPause(event == pause.EventNetworkPause)
 	}
 }
 
-func (e *Endpoint) updateNetworkPause() {
+func (e *Endpoint) updateNetworkPause(paused bool) {
 	e.stateAccess.Lock()
 	defer e.stateAccess.Unlock()
-	if e.device == nil {
+	if e.device == nil || paused != e.pause.IsNetworkPaused() {
 		return
 	}
-	if e.pause.IsNetworkPaused() {
+	if paused {
 		e.device.Down()
 	} else {
 		e.device.Up()

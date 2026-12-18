@@ -11,8 +11,6 @@ exported by the [USB/IP Server](/configuration/service/usbip-server/).
 
 Available on Linux, Windows, and macOS (macOS requires a build with CGO). Not available on iOS.
 
-The server must be a sing-box (or sing-usbip) server.
-
 ### Structure
 
 ```json
