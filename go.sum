@@ -497,6 +497,8 @@ github.com/shtorm-7/mtg-multi v1.12.0-extended-1.0.0 h1:C3z032x0hxf7hVifdX//7p0J
 github.com/shtorm-7/mtg-multi v1.12.0-extended-1.0.0/go.mod h1:3rvdhwdPABkwKBdvgMt3VwMn9uSq8hpoHRezZ5jRJU0=
 github.com/shtorm-7/rmux v1.0.1 h1:ES3/MEQIXG1FR/Lb70M1YFP8eHTPQ99OjPLkutGbLF4=
 github.com/shtorm-7/rmux v1.0.1/go.mod h1:6tVwUpgjMcCTi3iami7le2/rqhfR6aFPhwuyFzGNQcw=
+github.com/shtorm-7/rmux v1.0.2 h1:wcO6Un4AnowSTRyUDHp+DpCBt2Yt/2lD+l8cxmovh+4=
+github.com/shtorm-7/rmux v1.0.2/go.mod h1:6tVwUpgjMcCTi3iami7le2/rqhfR6aFPhwuyFzGNQcw=
 github.com/shtorm-7/sing v0.9.7-extended-1.2.4 h1:XQje+uCX26oHSFWQga5BFtzNcVScyzqlgqHpav9ajAM=
 github.com/shtorm-7/sing v0.9.7-extended-1.2.4/go.mod h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo=
 github.com/shtorm-7/sing-mux v0.3.10-extended-1.1.2 h1:ouubGGgFnoLS2Oy86mLEJQIgTzfrpYgBOI1HqvOdfL4=
